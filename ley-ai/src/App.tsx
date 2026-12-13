@@ -82,10 +82,21 @@ const STORAGE_KEYS = {
   SESSIONS: 'ley_ai_sessions_v1',
   CONFIG: 'ley_ai_config_v1',
   MODEL_ID: 'ley_ai_selected_model_v1',
+  VOICE_REPLY: 'ley_ai_voice_reply_v1',
 }
 
 function createId(): string {
   return crypto.randomUUID()
+}
+
+function cleanTextForSpeech(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, ' Code block omitted. ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[#>*_~|-]+/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 export function App() {
@@ -96,6 +107,11 @@ export function App() {
   const [isAuthOpen, setIsAuthOpen] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
   const [currentUser, setCurrentUser] = useState<User | null>(null)
+
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(() => {
+    return localStorage.getItem(STORAGE_KEYS.VOICE_REPLY) === 'true'
+  })
+  const [isSpeaking, setIsSpeaking] = useState(false)
 
   const [sessions, setSessions] = useState<ChatSession[]>(() => {
     try {
@@ -131,6 +147,49 @@ export function App() {
   })
 
   const abortControllerRef = useRef<AbortController | null>(null)
+
+  function stopSpeaking() {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+    }
+    setIsSpeaking(false)
+  }
+
+  function speakReply(text: string) {
+    if (
+      typeof window === 'undefined' ||
+      !('speechSynthesis' in window) ||
+      !text.trim()
+    ) {
+      return
+    }
+    window.speechSynthesis.cancel()
+    const clean = cleanTextForSpeech(text)
+    if (!clean) return
+
+    const utterance = new SpeechSynthesisUtterance(clean)
+    utterance.rate = 1.03
+    utterance.pitch = 1.0
+    utterance.onstart = () => setIsSpeaking(true)
+    utterance.onend = () => setIsSpeaking(false)
+    utterance.onerror = () => setIsSpeaking(false)
+    window.speechSynthesis.speak(utterance)
+  }
+
+  function handleToggleVoiceReply() {
+    setVoiceReplyEnabled((prev) => {
+      const next = !prev
+      localStorage.setItem(STORAGE_KEYS.VOICE_REPLY, String(next))
+      if (!next) {
+        stopSpeaking()
+      }
+      return next
+    })
+  }
+
+  useEffect(() => {
+    return () => stopSpeaking()
+  }, [])
 
   useEffect(() => {
     if (!supabase) return
@@ -198,6 +257,7 @@ export function App() {
 
   function handleNewChat() {
     if (isGenerating) handleStopGenerating()
+    stopSpeaking()
     setActiveSessionId(null)
     closeSidebarOnMobile()
   }
@@ -221,6 +281,7 @@ export function App() {
 
   async function handleSignOut() {
     if (!supabase) return
+    stopSpeaking()
     await supabase.auth.signOut()
     setCurrentUser(null)
     setSessions([])
@@ -238,6 +299,7 @@ export function App() {
   }
 
   async function handleSendMessage(content: string, attachments?: ChatAttachment[]) {
+    stopSpeaking()
     const now = new Date().toISOString()
     const userMessage: ChatMessage = {
       id: createId(),
@@ -310,6 +372,7 @@ export function App() {
     const capturedSessionId = targetSessionId
     const capturedModel = selectedModel
     const capturedConfig = config
+    const shouldSpeak = voiceReplyEnabled
 
     const assistantMessageId = createId()
     const assistantTimestamp = new Date().toISOString()
@@ -364,6 +427,10 @@ export function App() {
           }
         },
       })
+
+      if (shouldSpeak && finalReply.trim()) {
+        speakReply(finalReply)
+      }
 
       if (activeUserId && finalReply.trim()) {
         void insertCloudMessage({
@@ -446,6 +513,7 @@ export function App() {
         onNewChat={handleNewChat}
         onSelectSession={(id) => {
           if (isGenerating) handleStopGenerating()
+          stopSpeaking()
           setActiveSessionId(id)
           closeSidebarOnMobile()
         }}
@@ -484,6 +552,10 @@ export function App() {
           assistantName={config.assistantName}
           isGenerating={isGenerating}
           memoryEnabled={config.memoryEnabled}
+          voiceReplyEnabled={voiceReplyEnabled}
+          isSpeaking={isSpeaking}
+          onToggleVoiceReply={handleToggleVoiceReply}
+          onStopSpeaking={stopSpeaking}
           onSendMessage={handleSendMessage}
           onStopGenerating={handleStopGenerating}
           onNewChat={handleNewChat}

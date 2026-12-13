@@ -8,6 +8,8 @@ import {
   MicOff,
   Paperclip,
   Square,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react'
 import type { ChatAttachment } from '../types/nova'
@@ -16,6 +18,10 @@ interface ChatInputProps {
   assistantName: string
   isGenerating: boolean
   memoryEnabled: boolean
+  voiceReplyEnabled: boolean
+  isSpeaking: boolean
+  onToggleVoiceReply: () => void
+  onStopSpeaking: () => void
   onSendMessage: (content: string, attachments?: ChatAttachment[]) => void
   onStopGenerating?: () => void
   onNewChat?: () => void
@@ -80,6 +86,10 @@ export function ChatInput({
   assistantName,
   isGenerating,
   memoryEnabled,
+  voiceReplyEnabled,
+  isSpeaking,
+  onToggleVoiceReply,
+  onStopSpeaking,
   onSendMessage,
   onStopGenerating,
   onNewChat,
@@ -180,6 +190,9 @@ export function ChatInput({
       setVoiceStatus(null)
       return
     }
+
+    // Stop any ongoing speech playback before listening
+    onStopSpeaking()
 
     const recognition = new SpeechRecognitionAPI()
     recognition.lang = 'en-US'
@@ -370,8 +383,8 @@ export function ChatInput({
           />
 
           {/* Bottom Toolbar inside the Composer */}
-          <div className="mt-2 flex items-center justify-between">
-            <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -391,9 +404,47 @@ export function ChatInput({
                 <Brain className="h-3 w-3 shrink-0" />
                 <span>{memoryEnabled ? 'Memory On' : 'Memory Off'}</span>
               </span>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (isSpeaking) {
+                    onStopSpeaking()
+                  } else {
+                    onToggleVoiceReply()
+                  }
+                }}
+                title={
+                  isSpeaking
+                    ? 'Tap to stop LEY AI speaking'
+                    : voiceReplyEnabled
+                    ? 'Spoken replies ON (click to mute)'
+                    : 'Spoken replies OFF (click to enable)'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  isSpeaking
+                    ? 'animate-pulse bg-sky-500/20 text-sky-300'
+                    : voiceReplyEnabled
+                    ? 'bg-sky-500/10 text-sky-400 hover:bg-sky-500/20'
+                    : 'bg-white/5 text-neutral-400 hover:bg-white/10 hover:text-neutral-200'
+                }`}
+              >
+                {voiceReplyEnabled ? (
+                  <Volume2 className="h-3 w-3 shrink-0" />
+                ) : (
+                  <VolumeX className="h-3 w-3 shrink-0" />
+                )}
+                <span>
+                  {isSpeaking
+                    ? 'Speaking...'
+                    : voiceReplyEnabled
+                    ? 'Voice On'
+                    : 'Voice Off'}
+                </span>
+              </button>
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={toggleVoiceCommand}
