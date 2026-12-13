@@ -25,6 +25,13 @@ export async function streamChatFromBackend(params: {
       messages: messages.map((m) => ({
         role: m.role,
         content: m.content,
+        attachments: (m.attachments ?? [])
+          .filter((a) => Boolean(a.dataBase64))
+          .map((a) => ({
+            name: a.name,
+            mimeType: a.mimeType,
+            dataBase64: a.dataBase64!,
+          })),
       })),
       config,
     }),

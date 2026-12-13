@@ -18,6 +18,7 @@ import {
 } from './services/supabaseSync'
 import type {
   AIModelOption,
+  ChatAttachment,
   ChatMessage,
   ChatSession,
   NovaConfig,
@@ -226,13 +227,14 @@ export function App() {
     setIsGenerating(false)
   }
 
-  async function handleSendMessage(content: string) {
+  async function handleSendMessage(content: string, attachments?: ChatAttachment[]) {
     const now = new Date().toISOString()
     const userMessage: ChatMessage = {
       id: createId(),
       role: 'user',
       content,
       timestamp: now,
+      attachments,
     }
 
     let targetSessionId = activeSessionId
@@ -459,6 +461,7 @@ export function App() {
           memoryEnabled={config.memoryEnabled}
           onSendMessage={handleSendMessage}
           onStopGenerating={handleStopGenerating}
+          onNewChat={handleNewChat}
         />
       </main>
 

@@ -10,12 +10,20 @@ export interface AIModelOption {
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
+export interface ChatAttachment {
+  name: string
+  mimeType: string
+  dataBase64?: string
+  extractedText?: string
+}
+
 export interface ChatMessage {
   id: string
   role: MessageRole
   content: string
   timestamp: string
   modelUsed?: string
+  attachments?: ChatAttachment[]
 }
 
 export interface ChatSession {
