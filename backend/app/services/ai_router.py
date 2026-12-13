@@ -125,6 +125,30 @@ def _is_gemini_quota_error(exc: Exception) -> bool:
     return "429" in msg or "RESOURCE_EXHAUSTED" in msg or "QUOTA" in msg
 
 
+def _is_payload_too_large_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "413" in msg or "request too large" in msg or "tokens per minute" in msg
+
+
+def _prepare_compact_messages(
+    messages: list[dict], max_history: int = 8, max_chars_per_msg: int = 3500
+) -> list[dict]:
+    """Keep system message + recent messages trimmed to fit tight free-tier TPM limits."""
+    if not messages:
+        return []
+    system_msgs = [m for m in messages if m.get("role") == "system"]
+    non_system = [m for m in messages if m.get("role") != "system"][-max_history:]
+
+    trimmed: list[dict] = list(system_msgs)
+    for m in non_system:
+        content = m.get("content")
+        if isinstance(content, str) and len(content) > max_chars_per_msg:
+            trimmed.append({**m, "content": content[:max_chars_per_msg] + "\n...[truncated]"})
+        else:
+            trimmed.append(m)
+    return trimmed
+
+
 def build_system_instruction(request: ChatRequest) -> str:
     """Combine assistant identity, personality prompt, agent tool guidance, and optional memory notes."""
     parts = [
@@ -215,7 +239,6 @@ async def call_gemini(request: ChatRequest, system_instruction: str) -> str:
 
             contents.append(types.Content(role="user", parts=tool_response_parts))
 
-        # Force final synthesis without tools so it always answers from gathered context
         contents.append(
             types.Content(
                 role="user",
@@ -294,7 +317,6 @@ async def stream_gemini_events(
 
         contents.append(types.Content(role="user", parts=tool_response_parts))
 
-    # Forced final synthesis step (tools disabled)
     yield {"status": "Synthesizing final answer..."}
     contents.append(
         types.Content(
@@ -327,12 +349,13 @@ async def _run_openai_compatible_agent(
     temperature: float,
     max_tokens: int | None = None,
 ) -> AsyncGenerator[dict, None]:
-    working_messages = list(messages)
+    working_messages = _prepare_compact_messages(messages)
     seen_calls: set[str] = set()
+    active_model = model
 
     for _step in range(MAX_AGENT_STEPS):
         kwargs: dict = {
-            "model": model,
+            "model": active_model,
             "messages": working_messages,
             "temperature": temperature,
             "tools": OPENAI_STYLE_TOOLS,
@@ -341,7 +364,21 @@ async def _run_openai_compatible_agent(
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
 
-        completion = await client.chat.completions.create(**kwargs)
+        try:
+            completion = await client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            if _is_payload_too_large_error(exc) and active_model == "openai/gpt-oss-120b":
+                active_model = "openai/gpt-oss-20b"
+                working_messages = _prepare_compact_messages(
+                    working_messages, max_history=4, max_chars_per_msg=2000
+                )
+                yield {"status": "Context too large for 120B — switching to GPT-OSS 20B..."}
+                kwargs["model"] = active_model
+                kwargs["messages"] = working_messages
+                completion = await client.chat.completions.create(**kwargs)
+            else:
+                raise
+
         choice_msg = completion.choices[0].message
         tool_calls = choice_msg.tool_calls or []
 
@@ -373,12 +410,14 @@ async def _run_openai_compatible_agent(
                 {
                     "role": "tool",
                     "tool_call_id": tc.id,
-                    "content": output,
+                    "content": output[:2500],
                 }
             )
 
-    # Forced final synthesis without tools
     yield {"status": "Synthesizing final answer..."}
+    working_messages = _prepare_compact_messages(
+        working_messages, max_history=6, max_chars_per_msg=2500
+    )
     working_messages.append(
         {
             "role": "user",
@@ -386,7 +425,7 @@ async def _run_openai_compatible_agent(
         }
     )
     final_kwargs: dict = {
-        "model": model,
+        "model": active_model,
         "messages": working_messages,
         "temperature": temperature,
     }
