@@ -9,13 +9,122 @@ from google.genai import types
 from openai import AsyncOpenAI
 
 from app.schemas import ChatRequest
+from app.services.tools import execute_tool
+
+AGENT_SYSTEM_ADDON = (
+    "You are an autonomous multi-step AI agent equipped with live tools:\n"
+    "- `web_search(query)`: Search the live web for current events, facts, documentation, or comparisons.\n"
+    "- `read_webpage(url)`: Fetch and read the full text of a specific webpage URL.\n"
+    "- `calculate_expression(expression)`: Safely evaluate exact arithmetic or scientific math.\n\n"
+    "For complex, multi-step, or time-sensitive tasks:\n"
+    "1. Break the task into logical steps and call tools as needed (you can chain searches, read pages, and verify calculations).\n"
+    "2. Cite source URLs clearly when presenting web research.\n"
+    "3. Only call tools when helpful—for simple greetings, creative writing, or general knowledge you already know reliably, answer directly."
+)
+
+GEMINI_TOOLS = [
+    types.Tool(
+        function_declarations=[
+            types.FunctionDeclaration(
+                name="web_search",
+                description="Search the live internet for up-to-date facts, news, documentation, or comparisons.",
+                parameters={
+                    "type": "OBJECT",
+                    "properties": {
+                        "query": {
+                            "type": "STRING",
+                            "description": "Specific search query.",
+                        }
+                    },
+                    "required": ["query"],
+                },
+            ),
+            types.FunctionDeclaration(
+                name="read_webpage",
+                description="Fetch and extract clean readable text from a specific HTTP/HTTPS URL.",
+                parameters={
+                    "type": "OBJECT",
+                    "properties": {
+                        "url": {
+                            "type": "STRING",
+                            "description": "Full http:// or https:// URL to read.",
+                        }
+                    },
+                    "required": ["url"],
+                },
+            ),
+            types.FunctionDeclaration(
+                name="calculate_expression",
+                description="Safely evaluate exact arithmetic or scientific math expressions (supports sqrt, log, sin, cos, tan, abs, round, pi, e).",
+                parameters={
+                    "type": "OBJECT",
+                    "properties": {
+                        "expression": {
+                            "type": "STRING",
+                            "description": "Math expression to evaluate, e.g. '(1450 * 0.12) + sqrt(144)'.",
+                        }
+                    },
+                    "required": ["expression"],
+                },
+            ),
+        ]
+    )
+]
+
+OPENAI_STYLE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "Search the live internet for up-to-date facts, news, documentation, or comparisons.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Specific search query."}
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_webpage",
+            "description": "Fetch and extract clean readable text from a specific HTTP/HTTPS URL.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Full http:// or https:// URL to read."}
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "calculate_expression",
+            "description": "Safely evaluate exact arithmetic or scientific math expressions.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "expression": {"type": "string", "description": "Math expression to evaluate."}
+                },
+                "required": ["expression"],
+            },
+        },
+    },
+]
+
+MAX_AGENT_STEPS = 6
 
 
 def build_system_instruction(request: ChatRequest) -> str:
-    """Combine assistant identity, personality prompt, and optional memory notes."""
+    """Combine assistant identity, personality prompt, agent tool guidance, and optional memory notes."""
     parts = [
         f"Your name is {request.config.assistantName}.",
         request.config.personalityPrompt.strip(),
+        AGENT_SYSTEM_ADDON,
     ]
 
     if request.config.memoryEnabled and request.config.customMemoryNotes.strip():
@@ -27,6 +136,29 @@ def build_system_instruction(request: ChatRequest) -> str:
     return "\n\n".join(part for part in parts if part)
 
 
+def _build_gemini_contents(request: ChatRequest) -> list[types.Content]:
+    formatted_contents: list[types.Content] = []
+    for msg in request.messages:
+        if msg.role not in ("user", "assistant"):
+            continue
+        parts = [types.Part.from_text(text=msg.content)]
+        for att in getattr(msg, "attachments", []):
+            if att.mimeType.startswith("image/") and att.dataBase64:
+                parts.append(
+                    types.Part.from_bytes(
+                        data=base64.b64decode(att.dataBase64),
+                        mime_type=att.mimeType,
+                    )
+                )
+        formatted_contents.append(
+            types.Content(
+                role="model" if msg.role == "assistant" else "user",
+                parts=parts,
+            )
+        )
+    return formatted_contents
+
+
 async def call_gemini(request: ChatRequest, system_instruction: str) -> str:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -36,43 +168,48 @@ async def call_gemini(request: ChatRequest, system_instruction: str) -> str:
         )
 
     client = genai.Client(api_key=api_key)
-    formatted_contents = []
-    for msg in request.messages:
-        if msg.role not in ("user", "assistant"):
-            continue
-        parts = [types.Part.from_text(text=msg.content)]
-        for att in getattr(msg, "attachments", []):
-            if att.mimeType.startswith("image/") and att.dataBase64:
-                parts.append(
-                    types.Part.from_bytes(
-                        data=base64.b64decode(att.dataBase64),
-                        mime_type=att.mimeType,
-                    )
-                )
-        formatted_contents.append(
-            types.Content(
-                role="model" if msg.role == "assistant" else "user",
-                parts=parts,
-            )
-        )
+    contents = _build_gemini_contents(request)
 
     try:
-        response = await client.aio.models.generate_content(
-            model=request.model,
-            contents=formatted_contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                temperature=request.config.temperature,
-            ),
-        )
-        return response.text or "(No text returned by Gemini.)"
+        for _step in range(MAX_AGENT_STEPS):
+            response = await client.aio.models.generate_content(
+                model=request.model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=request.config.temperature,
+                    tools=GEMINI_TOOLS,
+                ),
+            )
+
+            function_calls = response.function_calls or []
+            if not function_calls:
+                return response.text or "(No text returned by Gemini.)"
+
+            if response.candidates and response.candidates[0].content:
+                contents.append(response.candidates[0].content)
+
+            tool_response_parts = []
+            for fc in function_calls:
+                args = dict(fc.args) if fc.args else {}
+                _status, output = await execute_tool(fc.name, args)
+                tool_response_parts.append(
+                    types.Part.from_function_response(
+                        name=fc.name,
+                        response={"result": output},
+                    )
+                )
+
+            contents.append(types.Content(role="user", parts=tool_response_parts))
+
+        return "(Reached maximum agent reasoning steps.)"
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Gemini API error: {exc}") from exc
 
 
-async def stream_gemini(
+async def stream_gemini_events(
     request: ChatRequest, system_instruction: str
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[dict, None]:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise ValueError(
@@ -80,37 +217,97 @@ async def stream_gemini(
         )
 
     client = genai.Client(api_key=api_key)
-    formatted_contents = []
-    for msg in request.messages:
-        if msg.role not in ("user", "assistant"):
-            continue
-        parts = [types.Part.from_text(text=msg.content)]
-        for att in getattr(msg, "attachments", []):
-            if att.mimeType.startswith("image/") and att.dataBase64:
-                parts.append(
-                    types.Part.from_bytes(
-                        data=base64.b64decode(att.dataBase64),
-                        mime_type=att.mimeType,
-                    )
-                )
-        formatted_contents.append(
-            types.Content(
-                role="model" if msg.role == "assistant" else "user",
-                parts=parts,
-            )
+    contents = _build_gemini_contents(request)
+
+    for _step in range(MAX_AGENT_STEPS):
+        response = await client.aio.models.generate_content(
+            model=request.model,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                temperature=request.config.temperature,
+                tools=GEMINI_TOOLS,
+            ),
         )
 
-    stream = await client.aio.models.generate_content_stream(
-        model=request.model,
-        contents=formatted_contents,
-        config=types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            temperature=request.config.temperature,
-        ),
-    )
-    async for chunk in stream:
-        if chunk.text:
-            yield chunk.text
+        function_calls = response.function_calls or []
+        if not function_calls:
+            # Final answer ready—stream smoothly in natural chunks
+            final_text = response.text or "(No text returned by Gemini.)"
+            chunk_size = 24
+            for i in range(0, len(final_text), chunk_size):
+                yield {"token": final_text[i : i + chunk_size]}
+            return
+
+        if response.candidates and response.candidates[0].content:
+            contents.append(response.candidates[0].content)
+
+        tool_response_parts = []
+        for fc in function_calls:
+            args = dict(fc.args) if fc.args else {}
+            status_label, output = await execute_tool(fc.name, args)
+            yield {"status": status_label}
+            tool_response_parts.append(
+                types.Part.from_function_response(
+                    name=fc.name,
+                    response={"result": output},
+                )
+            )
+
+        contents.append(types.Content(role="user", parts=tool_response_parts))
+
+    yield {"token": "\n\n*(Reached maximum agent steps—here is what I gathered so far.)*"}
+
+
+async def _run_openai_compatible_agent(
+    client: AsyncOpenAI,
+    model: str,
+    messages: list[dict],
+    temperature: float,
+    max_tokens: int | None = None,
+) -> AsyncGenerator[dict, None]:
+    working_messages = list(messages)
+
+    for _step in range(MAX_AGENT_STEPS):
+        kwargs: dict = {
+            "model": model,
+            "messages": working_messages,
+            "temperature": temperature,
+            "tools": OPENAI_STYLE_TOOLS,
+            "tool_choice": "auto",
+        }
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+
+        completion = await client.chat.completions.create(**kwargs)
+        choice_msg = completion.choices[0].message
+        tool_calls = choice_msg.tool_calls or []
+
+        if not tool_calls:
+            final_text = choice_msg.content or ""
+            chunk_size = 24
+            for i in range(0, len(final_text), chunk_size):
+                yield {"token": final_text[i : i + chunk_size]}
+            return
+
+        working_messages.append(choice_msg.model_dump(exclude_none=True))
+
+        for tc in tool_calls:
+            fn_name = tc.function.name
+            try:
+                fn_args = json.loads(tc.function.arguments or "{}")
+            except json.JSONDecodeError:
+                fn_args = {}
+
+            status_label, output = await execute_tool(fn_name, fn_args)
+            yield {"status": status_label}
+            working_messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": output,
+                }
+            )
 
 
 async def call_groq(request: ChatRequest, system_instruction: str) -> str:
@@ -130,23 +327,27 @@ async def call_groq(request: ChatRequest, system_instruction: str) -> str:
         if msg.role in ("user", "assistant"):
             groq_messages.append({"role": msg.role, "content": msg.content})
 
-    max_tokens = 800 if request.model == "qwen/qwen3.8-27b" else 2048
+    max_tokens = 1200 if request.model == "qwen/qwen3.8-27b" else 2048
 
     try:
-        completion = await client.chat.completions.create(
+        chunks: list[str] = []
+        async for event in _run_openai_compatible_agent(
+            client=client,
             model=request.model,
             messages=groq_messages,
             temperature=request.config.temperature,
             max_tokens=max_tokens,
-        )
-        return completion.choices[0].message.content or "(No text returned by Groq.)"
+        ):
+            if "token" in event:
+                chunks.append(event["token"])
+        return "".join(chunks) or "(No text returned by Groq.)"
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Groq API error: {exc}") from exc
 
 
-async def stream_groq(
+async def stream_groq_events(
     request: ChatRequest, system_instruction: str
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[dict, None]:
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         raise ValueError(
@@ -162,19 +363,16 @@ async def stream_groq(
         if msg.role in ("user", "assistant"):
             groq_messages.append({"role": msg.role, "content": msg.content})
 
-    max_tokens = 800 if request.model == "qwen/qwen3.8-27b" else 2048
+    max_tokens = 1200 if request.model == "qwen/qwen3.8-27b" else 2048
 
-    stream = await client.chat.completions.create(
+    async for event in _run_openai_compatible_agent(
+        client=client,
         model=request.model,
         messages=groq_messages,
         temperature=request.config.temperature,
         max_tokens=max_tokens,
-        stream=True,
-    )
-    async for chunk in stream:
-        delta = chunk.choices[0].delta.content if chunk.choices else None
-        if delta:
-            yield delta
+    ):
+        yield event
 
 
 async def call_openai(request: ChatRequest, system_instruction: str) -> str:
@@ -192,19 +390,23 @@ async def call_openai(request: ChatRequest, system_instruction: str) -> str:
             openai_messages.append({"role": msg.role, "content": msg.content})
 
     try:
-        completion = await client.chat.completions.create(
+        chunks: list[str] = []
+        async for event in _run_openai_compatible_agent(
+            client=client,
             model=request.model,
             messages=openai_messages,
             temperature=request.config.temperature,
-        )
-        return completion.choices[0].message.content or "(No text returned by OpenAI.)"
+        ):
+            if "token" in event:
+                chunks.append(event["token"])
+        return "".join(chunks) or "(No text returned by OpenAI.)"
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"OpenAI API error: {exc}") from exc
 
 
-async def stream_openai(
+async def stream_openai_events(
     request: ChatRequest, system_instruction: str
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[dict, None]:
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
         raise ValueError(
@@ -217,16 +419,13 @@ async def stream_openai(
         if msg.role in ("user", "assistant"):
             openai_messages.append({"role": msg.role, "content": msg.content})
 
-    stream = await client.chat.completions.create(
+    async for event in _run_openai_compatible_agent(
+        client=client,
         model=request.model,
         messages=openai_messages,
         temperature=request.config.temperature,
-        stream=True,
-    )
-    async for chunk in stream:
-        delta = chunk.choices[0].delta.content if chunk.choices else None
-        if delta:
-            yield delta
+    ):
+        yield event
 
 
 async def call_ollama(request: ChatRequest, system_instruction: str) -> str:
@@ -267,9 +466,9 @@ async def call_ollama(request: ChatRequest, system_instruction: str) -> str:
         raise HTTPException(status_code=502, detail=f"Ollama error: {exc}") from exc
 
 
-async def stream_ollama(
+async def stream_ollama_events(
     request: ChatRequest, system_instruction: str
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[dict, None]:
     base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
     ollama_model = request.model.removeprefix("ollama-")
 
@@ -299,7 +498,7 @@ async def stream_ollama(
                     data = json.loads(line)
                     token = data.get("message", {}).get("content", "")
                     if token:
-                        yield token
+                        yield {"token": token}
     except httpx.ConnectError as exc:
         raise ValueError(
             f"Could not connect to Ollama at {base_url}. Make sure the Ollama desktop app or 'ollama serve' is running."
@@ -324,23 +523,23 @@ async def generate_hybrid_reply(request: ChatRequest) -> str:
 
 
 async def stream_hybrid_sse(request: ChatRequest) -> AsyncGenerator[str, None]:
-    """Yield Server-Sent Events (SSE) JSON frames for real-time token streaming."""
+    """Yield Server-Sent Events (SSE) JSON frames for agent tool status & real-time token streaming."""
     system_instruction = build_system_instruction(request)
 
     try:
         if request.provider == "gemini":
-            generator = stream_gemini(request, system_instruction)
+            generator = stream_gemini_events(request, system_instruction)
         elif request.provider == "groq":
-            generator = stream_groq(request, system_instruction)
+            generator = stream_groq_events(request, system_instruction)
         elif request.provider == "openai":
-            generator = stream_openai(request, system_instruction)
+            generator = stream_openai_events(request, system_instruction)
         elif request.provider == "ollama":
-            generator = stream_ollama(request, system_instruction)
+            generator = stream_ollama_events(request, system_instruction)
         else:
             raise ValueError(f"Unsupported AI provider: {request.provider}")
 
-        async for token in generator:
-            yield f"data: {json.dumps({'token': token})}\n\n"
+        async for event in generator:
+            yield f"data: {json.dumps(event)}\n\n"
 
         yield f"data: {json.dumps({'done': True})}\n\n"
     except Exception as exc:

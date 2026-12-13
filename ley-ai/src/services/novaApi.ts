@@ -10,8 +10,9 @@ export async function streamChatFromBackend(params: {
   config: NovaConfig
   signal?: AbortSignal
   onToken: (token: string) => void
+  onStatus?: (status: string) => void
 }): Promise<string> {
-  const { model, messages, config, signal, onToken } = params
+  const { model, messages, config, signal, onToken, onStatus } = params
 
   const response = await fetch(`${API_BASE_URL}/api/chat/stream`, {
     method: 'POST',
@@ -60,12 +61,17 @@ export async function streamChatFromBackend(params: {
 
       const payload = JSON.parse(line.slice(5).trim()) as {
         token?: string
+        status?: string
         error?: string
         done?: boolean
       }
 
       if (payload.error) {
         throw new Error(payload.error)
+      }
+
+      if (payload.status && onStatus) {
+        onStatus(payload.status)
       }
 
       if (payload.token) {

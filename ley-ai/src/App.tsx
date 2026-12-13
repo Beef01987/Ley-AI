@@ -106,6 +106,7 @@ export function App() {
   const [isConfigOpen, setIsConfigOpen] = useState(false)
   const [isAuthOpen, setIsAuthOpen] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
+  const [agentStatus, setAgentStatus] = useState<string | null>(null)
   const [currentUser, setCurrentUser] = useState<User | null>(null)
 
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(() => {
@@ -295,11 +296,13 @@ export function App() {
       abortControllerRef.current.abort()
       abortControllerRef.current = null
     }
+    setAgentStatus(null)
     setIsGenerating(false)
   }
 
   async function handleSendMessage(content: string, attachments?: ChatAttachment[]) {
     stopSpeaking()
+    setAgentStatus(null)
     const now = new Date().toISOString()
     const userMessage: ChatMessage = {
       id: createId(),
@@ -385,11 +388,15 @@ export function App() {
         messages: updatedHistory,
         config: capturedConfig,
         signal: controller.signal,
+        onStatus: (status) => {
+          setAgentStatus(status)
+        },
         onToken: (token) => {
           accumulatedReply += token
 
           if (!hasInsertedBubble) {
             hasInsertedBubble = true
+            setAgentStatus(null)
             setIsGenerating(false)
             const initialAssistantMsg: ChatMessage = {
               id: assistantMessageId,
@@ -491,6 +498,7 @@ export function App() {
       )
     } finally {
       abortControllerRef.current = null
+      setAgentStatus(null)
       setIsGenerating(false)
     }
   }
@@ -547,6 +555,13 @@ export function App() {
           isGenerating={isGenerating}
           onSelectStarterPrompt={handleSendMessage}
         />
+
+        {agentStatus && (
+          <div className="mx-auto mb-1 flex w-full max-w-3xl items-center gap-2 px-4 text-xs text-sky-400">
+            <span className="inline-block h-2 w-2 animate-ping rounded-full bg-sky-400" />
+            <span>{agentStatus}</span>
+          </div>
+        )}
 
         <ChatInput
           assistantName={config.assistantName}
