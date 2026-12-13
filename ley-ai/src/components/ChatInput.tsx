@@ -99,7 +99,7 @@ export function ChatInput({
     const textarea = textareaRef.current
     if (!textarea) return
     textarea.style.height = 'auto'
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 200)}px`
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`
   }, [input])
 
   useEffect(() => {
@@ -170,7 +170,7 @@ export function ChatInput({
       (window as any).webkitSpeechRecognition
 
     if (!SpeechRecognitionAPI) {
-      setVoiceStatus('Voice recognition is not supported in this environment.')
+      setVoiceStatus('Voice recognition is not supported on this browser.')
       return
     }
 
@@ -219,11 +219,11 @@ export function ChatInput({
         return
       }
 
-      const sendMatch = transcript.match(/\b(send message|send it|submit prompt)\s*[.!?]?$/i)
+      const sendMatch = transcript.match(
+        /\b(send message|send it|submit prompt)\s*[.!?]?$/i
+      )
       if (sendMatch) {
-        const cleaned = transcript
-          .slice(0, sendMatch.index)
-          .trim()
+        const cleaned = transcript.slice(0, sendMatch.index).trim()
         const finalPrompt = [baseText, cleaned].filter(Boolean).join(' ').trim()
         recognition.stop()
         setIsListening(false)
@@ -293,7 +293,7 @@ export function ChatInput({
 
   return (
     <div
-      className="shrink-0 px-4 pb-4 pt-2"
+      className="shrink-0 px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 sm:px-4 sm:pb-4 sm:pt-2"
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault()
@@ -301,21 +301,23 @@ export function ChatInput({
       }}
     >
       <div className="mx-auto max-w-3xl">
-        <div className="relative flex flex-col rounded-3xl border border-white/10 bg-[#2f2f2f] px-4 py-3 shadow-lg transition-colors focus-within:border-white/25">
+        <div className="relative flex flex-col rounded-2xl border border-white/10 bg-[#2f2f2f] px-3 py-2.5 shadow-lg transition-colors focus-within:border-white/25 sm:rounded-3xl sm:px-4 sm:py-3">
           {/* Attached File Chips */}
           {attachments.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-2">
+            <div className="mb-2 flex flex-wrap gap-1.5 sm:gap-2">
               {attachments.map((att, idx) => (
                 <span
                   key={`${att.name}-${idx}`}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-neutral-200"
                 >
                   {att.mimeType.startsWith('image/') ? (
-                    <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
+                    <ImageIcon className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                   ) : (
-                    <FileText className="h-3.5 w-3.5 text-emerald-400" />
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                   )}
-                  <span className="max-w-[180px] truncate">{att.name}</span>
+                  <span className="max-w-[140px] truncate sm:max-w-[180px]">
+                    {att.name}
+                  </span>
                   <button
                     type="button"
                     onClick={() =>
@@ -350,9 +352,9 @@ export function ChatInput({
             placeholder={
               isListening
                 ? 'Listening... speak your command or prompt...'
-                : `Message ${assistantName} or attach files...`
+                : `Message ${assistantName}...`
             }
-            className="max-h-[200px] w-full resize-none bg-transparent text-[15px] leading-relaxed text-neutral-100 placeholder-neutral-400 focus:outline-none"
+            className="max-h-[160px] w-full resize-none bg-transparent text-base leading-relaxed text-neutral-100 placeholder-neutral-400 focus:outline-none sm:max-h-[180px] sm:text-[15px]"
           />
 
           <input
@@ -369,12 +371,12 @@ export function ChatInput({
 
           {/* Bottom Toolbar inside the Composer */}
           <div className="mt-2 flex items-center justify-between">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 title="Attach images, PDFs, or code/text files"
-                className="flex h-8 w-8 items-center justify-center rounded-full text-neutral-400 transition-colors hover:bg-white/10 hover:text-neutral-200"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-400 transition-colors hover:bg-white/10 hover:text-neutral-200 active:bg-white/15 sm:h-8 sm:w-8"
               >
                 <Paperclip className="h-4 w-4" />
               </button>
@@ -386,12 +388,12 @@ export function ChatInput({
                     : 'bg-white/5 text-neutral-500'
                 }`}
               >
-                <Brain className="h-3 w-3" />
+                <Brain className="h-3 w-3 shrink-0" />
                 <span>{memoryEnabled ? 'Memory On' : 'Memory Off'}</span>
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={toggleVoiceCommand}
@@ -400,10 +402,10 @@ export function ChatInput({
                     ? 'Stop voice input'
                     : 'Voice command (say "send message" to submit)'
                 }
-                className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-8 sm:w-8 ${
                   isListening
                     ? 'animate-pulse bg-rose-500 text-white'
-                    : 'text-neutral-400 hover:bg-white/10 hover:text-neutral-200'
+                    : 'text-neutral-400 hover:bg-white/10 hover:text-neutral-200 active:bg-white/15'
                 }`}
               >
                 {isListening ? (
@@ -418,7 +420,7 @@ export function ChatInput({
                   type="button"
                   onClick={onStopGenerating}
                   title="Stop generating"
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-neutral-900 transition-opacity hover:opacity-90"
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-neutral-900 transition-opacity hover:opacity-90 sm:h-8 sm:w-8"
                 >
                   <Square className="h-3.5 w-3.5 fill-current" />
                 </button>
@@ -428,7 +430,7 @@ export function ChatInput({
                   onClick={handleSubmit}
                   disabled={!input.trim() && attachments.length === 0}
                   title="Send message"
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-neutral-900 transition-all hover:bg-neutral-200 disabled:cursor-not-allowed disabled:bg-white/15 disabled:text-neutral-500"
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-neutral-900 transition-all hover:bg-neutral-200 disabled:cursor-not-allowed disabled:bg-white/15 disabled:text-neutral-500 sm:h-8 sm:w-8"
                 >
                   <ArrowUp className="h-4 w-4 stroke-[2.5]" />
                 </button>
@@ -437,7 +439,7 @@ export function ChatInput({
           </div>
         </div>
 
-        <p className="mt-2 text-center text-[11px] text-neutral-500">
+        <p className="mt-2 hidden text-center text-[11px] text-neutral-500 sm:block">
           {assistantName} Hybrid Workspace • Attach files, use voice commands, or press Enter to send
         </p>
       </div>

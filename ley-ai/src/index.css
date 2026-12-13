@@ -5,35 +5,20 @@
   body,
   #root {
     height: 100%;
-    margin: 0;
-    padding: 0;
-  }
-
-  body {
-    background-color: #212121;
-    color: #ececec;
-    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    overflow: hidden;
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
   }
 }
 
-/* Minimalist custom scrollbars for chat threads and sidebar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 9999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.28);
+/* Mobile drawer behavior for Sidebar on screens smaller than 768px */
+@media (max-width: 767px) {
+  aside {
+    position: fixed !important;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 50;
+    max-width: 82vw;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+  }
 }

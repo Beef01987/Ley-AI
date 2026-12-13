@@ -89,7 +89,9 @@ function createId(): string {
 }
 
 export function App() {
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true)
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  )
   const [isConfigOpen, setIsConfigOpen] = useState(false)
   const [isAuthOpen, setIsAuthOpen] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
@@ -188,9 +190,16 @@ export function App() {
     sessions.find((s) => s.id === activeSessionId) ?? null
   const activeMessages = activeSession ? activeSession.messages : []
 
+  function closeSidebarOnMobile() {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setIsSidebarOpen(false)
+    }
+  }
+
   function handleNewChat() {
     if (isGenerating) handleStopGenerating()
     setActiveSessionId(null)
+    closeSidebarOnMobile()
   }
 
   function handleSaveConfig(updated: NovaConfig) {
@@ -217,6 +226,7 @@ export function App() {
     setSessions([])
     setActiveSessionId(null)
     setConfig(DEFAULT_CONFIG)
+    closeSidebarOnMobile()
   }
 
   function handleStopGenerating() {
@@ -391,7 +401,7 @@ export function App() {
       const message =
         err instanceof Error
           ? err.message
-          : 'Failed to reach LEY AI backend at http://127.0.0.1:8000.'
+          : 'Failed to reach LEY AI backend.'
 
       const errorMessage: ChatMessage = {
         id: createId(),
@@ -419,7 +429,15 @@ export function App() {
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#212121] text-neutral-100">
+    <div className="relative flex h-[100dvh] w-screen overflow-hidden bg-[#212121] text-neutral-100">
+      {/* Mobile Backdrop Overlay when Sidebar Drawer is Open */}
+      {isSidebarOpen && (
+        <div
+          onClick={() => setIsSidebarOpen(false)}
+          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[1px] md:hidden"
+        />
+      )}
+
       <Sidebar
         isOpen={isSidebarOpen}
         onToggle={() => setIsSidebarOpen((prev) => !prev)}
@@ -429,11 +447,18 @@ export function App() {
         onSelectSession={(id) => {
           if (isGenerating) handleStopGenerating()
           setActiveSessionId(id)
+          closeSidebarOnMobile()
         }}
         onDeleteSession={handleDeleteSession}
-        onOpenConfig={() => setIsConfigOpen(true)}
+        onOpenConfig={() => {
+          closeSidebarOnMobile()
+          setIsConfigOpen(true)
+        }}
         userEmail={currentUser?.email ?? null}
-        onOpenAuth={() => setIsAuthOpen(true)}
+        onOpenAuth={() => {
+          closeSidebarOnMobile()
+          setIsAuthOpen(true)
+        }}
         onSignOut={handleSignOut}
       />
 
