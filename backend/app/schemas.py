@@ -4,15 +4,22 @@ from pydantic import BaseModel, Field
 AIProvider = Literal["gemini", "groq", "openai", "ollama"]
 
 
+class AttachmentSchema(BaseModel):
+    name: str
+    mimeType: str
+    dataBase64: str
+
+
 class ChatMessageSchema(BaseModel):
     role: Literal["user", "assistant", "system"]
     content: str
+    attachments: list[AttachmentSchema] = []
 
 
 class NovaConfigSchema(BaseModel):
-    assistantName: str = "LEY"
+    assistantName: str = "LEY AI"
     personalityPrompt: str = (
-        "You are LEY, a clear, thoughtful, and helpful personal AI assistant."
+        "You are LEY AI, a clear, thoughtful, and helpful personal AI assistant."
     )
     memoryEnabled: bool = True
     customMemoryNotes: str = ""

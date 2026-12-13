@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from collections.abc import AsyncGenerator
@@ -35,14 +36,25 @@ async def call_gemini(request: ChatRequest, system_instruction: str) -> str:
         )
 
     client = genai.Client(api_key=api_key)
-    formatted_contents = [
-        types.Content(
-            role="model" if msg.role == "assistant" else "user",
-            parts=[types.Part.from_text(text=msg.content)],
+    formatted_contents = []
+    for msg in request.messages:
+        if msg.role not in ("user", "assistant"):
+            continue
+        parts = [types.Part.from_text(text=msg.content)]
+        for att in getattr(msg, "attachments", []):
+            if att.mimeType.startswith("image/") and att.dataBase64:
+                parts.append(
+                    types.Part.from_bytes(
+                        data=base64.b64decode(att.dataBase64),
+                        mime_type=att.mimeType,
+                    )
+                )
+        formatted_contents.append(
+            types.Content(
+                role="model" if msg.role == "assistant" else "user",
+                parts=parts,
+            )
         )
-        for msg in request.messages
-        if msg.role in ("user", "assistant")
-    ]
 
     try:
         response = await client.aio.models.generate_content(
@@ -68,14 +80,25 @@ async def stream_gemini(
         )
 
     client = genai.Client(api_key=api_key)
-    formatted_contents = [
-        types.Content(
-            role="model" if msg.role == "assistant" else "user",
-            parts=[types.Part.from_text(text=msg.content)],
+    formatted_contents = []
+    for msg in request.messages:
+        if msg.role not in ("user", "assistant"):
+            continue
+        parts = [types.Part.from_text(text=msg.content)]
+        for att in getattr(msg, "attachments", []):
+            if att.mimeType.startswith("image/") and att.dataBase64:
+                parts.append(
+                    types.Part.from_bytes(
+                        data=base64.b64decode(att.dataBase64),
+                        mime_type=att.mimeType,
+                    )
+                )
+        formatted_contents.append(
+            types.Content(
+                role="model" if msg.role == "assistant" else "user",
+                parts=parts,
+            )
         )
-        for msg in request.messages
-        if msg.role in ("user", "assistant")
-    ]
 
     stream = await client.aio.models.generate_content_stream(
         model=request.model,
