@@ -1,0 +1,194 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  Check,
+  Code2,
+  Copy,
+  Cpu,
+  Lightbulb,
+  Sparkles,
+  Terminal,
+} from 'lucide-react'
+import type { ChatMessage } from '../types/nova'
+import { MarkdownRenderer } from './MarkdownRenderer'
+
+interface ChatAreaProps {
+  assistantName: string
+  messages: ChatMessage[]
+  isGenerating: boolean
+  onSelectStarterPrompt: (prompt: string) => void
+}
+
+const STARTER_PROMPTS = [
+  {
+    icon: Code2,
+    title: 'Debug or refactor code',
+    prompt: 'Review my TypeScript architecture and suggest clean modular improvements.',
+  },
+  {
+    icon: Cpu,
+    title: 'Compare Cloud vs. Local AI',
+    prompt: 'When should LEY route a prompt to local Ollama vs. a cloud API?',
+  },
+  {
+    icon: Terminal,
+    title: 'Design a FastAPI endpoint',
+    prompt: 'Write a clean FastAPI streaming endpoint skeleton in Python for LEY.',
+  },
+  {
+    icon: Lightbulb,
+    title: 'Plan a personal workflow',
+    prompt: 'Help me organize my daily software engineering tasks and study schedule.',
+  },
+]
+
+export function ChatArea({
+  assistantName,
+  messages,
+  isGenerating,
+  onSelectStarterPrompt,
+}: ChatAreaProps) {
+  const bottomRef = useRef<HTMLDivElement>(null)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+
+  // Automatically scroll to the newest message or typing indicator
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages, isGenerating])
+
+  async function handleCopy(id: string, content: string) {
+    try {
+      await navigator.clipboard.writeText(content)
+      setCopiedId(id)
+      setTimeout(() => setCopiedId(null), 1800)
+    } catch {
+      // Fallback ignored if clipboard permissions are restricted
+    }
+  }
+
+  // Empty-state welcome screen when starting a new thread
+  if (messages.length === 0) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 pb-8">
+        <div className="w-full max-w-2xl text-center">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-white/10 bg-[#2f2f2f] text-emerald-400 shadow-md">
+            <Sparkles className="h-6 w-6" />
+          </div>
+
+          <h1 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+            How can {assistantName} help today?
+          </h1>
+          <p className="mt-2 text-sm text-neutral-400">
+            Hybrid Cloud &amp; Local AI workspace with customizable memory and personality.
+          </p>
+
+          {/* 2x2 Minimalist Starter Cards */}
+          <div className="mt-8 grid grid-cols-1 gap-3 text-left sm:grid-cols-2">
+            {STARTER_PROMPTS.map((item) => {
+              const Icon = item.icon
+              return (
+                <button
+                  key={item.title}
+                  type="button"
+                  onClick={() => onSelectStarterPrompt(item.prompt)}
+                  className="group flex flex-col justify-between rounded-2xl border border-white/10 bg-white/[0.03] p-4 transition-colors hover:border-white/20 hover:bg-white/[0.07]"
+                >
+                  <div className="flex items-center gap-2 text-sm font-medium text-neutral-200 group-hover:text-white">
+                    <Icon className="h-4 w-4 text-emerald-400" />
+                    <span>{item.title}</span>
+                  </div>
+                  <p className="mt-1.5 line-clamp-2 text-xs text-neutral-400">
+                    {item.prompt}
+                  </p>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  // Active conversation thread
+  return (
+    <div className="flex-1 overflow-y-auto px-4 py-6">
+      <div className="mx-auto max-w-3xl space-y-6">
+        {messages.map((message) => {
+          const isUser = message.role === 'user'
+
+          if (isUser) {
+            return (
+              <div key={message.id} className="flex justify-end">
+                <div className="max-w-[80%] rounded-3xl bg-[#2f2f2f] px-5 py-3 text-[15px] leading-relaxed whitespace-pre-wrap text-neutral-100">
+                  {message.content}
+                </div>
+              </div>
+            )
+          }
+
+          return (
+            <div key={message.id} className="group flex items-start gap-4">
+              {/* Assistant Avatar */}
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#2f2f2f] text-emerald-400">
+                <Sparkles className="h-4 w-4" />
+              </div>
+
+              {/* Assistant Message Body */}
+              <div className="min-w-0 flex-1">
+                <div className="mb-1 flex items-center gap-2">
+                  <span className="text-xs font-semibold text-neutral-200">
+                    {assistantName}
+                  </span>
+                  {message.modelUsed && (
+                    <span className="rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-neutral-400">
+                      {message.modelUsed}
+                    </span>
+                  )}
+                </div>
+
+                <MarkdownRenderer content={message.content} />
+
+                {/* Action Row */}
+                <div className="mt-2 flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100">
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(message.id, message.content)}
+                    title="Copy response"
+                    className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-neutral-400 transition-colors hover:bg-white/10 hover:text-neutral-200"
+                  >
+                    {copiedId === message.id ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        <span className="text-emerald-400">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )
+        })}
+
+        {/* Typing / Thinking Indicator */}
+        {isGenerating && (
+          <div className="flex items-start gap-4">
+            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#2f2f2f] text-emerald-400">
+              <Sparkles className="h-4 w-4 animate-pulse" />
+            </div>
+            <div className="flex items-center gap-1.5 pt-2.5">
+              <span className="h-2 w-2 animate-bounce rounded-full bg-neutral-400 [animation-delay:-0.3s]" />
+              <span className="h-2 w-2 animate-bounce rounded-full bg-neutral-400 [animation-delay:-0.15s]" />
+              <span className="h-2 w-2 animate-bounce rounded-full bg-neutral-400" />
+            </div>
+          </div>
+        )}
+
+        <div ref={bottomRef} />
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,14 @@
+# Environment & Secrets
+.env
+*.env
+!.env.example
+
+# Python Backend
+backend/venv/
+__pycache__/
+*.pyc
+
+# Node, Vite & Electron Builds
+ley-ai/node_modules/
+ley-ai/dist/
+ley-ai/release/

@@ -1,0 +1,481 @@
+import { useEffect, useRef, useState } from 'react'
+import type { User } from '@supabase/supabase-js'
+import { AuthModal } from './components/AuthModal'
+import { ChatArea } from './components/ChatArea'
+import { ChatInput } from './components/ChatInput'
+import { Header } from './components/Header'
+import { NovaConfigDrawer } from './components/NovaConfigDrawer'
+import { Sidebar } from './components/Sidebar'
+import { streamChatFromBackend } from './services/novaApi'
+import { supabase } from './services/supabaseClient'
+import {
+  createCloudSession,
+  deleteCloudSession,
+  fetchUserConfig,
+  fetchUserSessions,
+  insertCloudMessage,
+  upsertUserConfig,
+} from './services/supabaseSync'
+import type {
+  AIModelOption,
+  ChatMessage,
+  ChatSession,
+  NovaConfig,
+} from './types/nova'
+
+const HYBRID_MODELS: AIModelOption[] = [
+  {
+    id: 'gemini-3.5-flash-lite',
+    name: 'Gemini 3.5 Flash-Lite',
+    provider: 'gemini',
+    mode: 'cloud',
+    description: 'Ultra-fast, low-latency cloud responses via Google Gemini API.',
+  },
+  {
+    id: 'gemini-3.5-flash',
+    name: 'Gemini 3.5 Flash',
+    provider: 'gemini',
+    mode: 'cloud',
+    description: 'Advanced cloud reasoning, coding, and multimodal tasks via Google Gemini API.',
+  },
+  {
+    id: 'openai/gpt-oss-120b',
+    name: 'GPT-OSS 120B (Groq Cloud)',
+    provider: 'groq',
+    mode: 'cloud',
+    description: 'Open-weight 120B flagship reasoning & coding model on Groq Cloud (~500 t/s).',
+  },
+  {
+    id: 'openai/gpt-oss-20b',
+    name: 'GPT-OSS 20B (Groq Cloud)',
+    provider: 'groq',
+    mode: 'cloud',
+    description: 'Ultra-fast open-weight 20B model on Groq Cloud (~1,000 t/s).',
+  },
+  {
+    id: 'qwen/qwen3.8-27b',
+    name: 'Qwen 3.8 27B (Groq Cloud)',
+    provider: 'groq',
+    mode: 'cloud',
+    description: 'Fast coding and reasoning with Alibaba Qwen 3.8 27B on Groq Cloud.',
+  },
+  {
+    id: 'ollama-llama3.2',
+    name: 'Llama 3.2 (Local Ollama)',
+    provider: 'ollama',
+    mode: 'local',
+    description: 'Offline local inference when Ollama is running on your machine.',
+  },
+]
+
+const DEFAULT_CONFIG: NovaConfig = {
+  assistantName: 'LEY AI',
+  personalityPrompt:
+    'You are LEY AI, a clear, thoughtful, and helpful personal AI assistant.',
+  memoryEnabled: true,
+  customMemoryNotes: '',
+  temperature: 0.7,
+}
+
+const STORAGE_KEYS = {
+  SESSIONS: 'ley_ai_sessions_v1',
+  CONFIG: 'ley_ai_config_v1',
+  MODEL_ID: 'ley_ai_selected_model_v1',
+}
+
+function createId(): string {
+  return crypto.randomUUID()
+}
+
+export function App() {
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true)
+  const [isConfigOpen, setIsConfigOpen] = useState(false)
+  const [isAuthOpen, setIsAuthOpen] = useState(false)
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [currentUser, setCurrentUser] = useState<User | null>(null)
+
+  const [sessions, setSessions] = useState<ChatSession[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.SESSIONS)
+      return raw ? (JSON.parse(raw) as ChatSession[]) : []
+    } catch {
+      return []
+    }
+  })
+
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.SESSIONS)
+      const parsed = raw ? (JSON.parse(raw) as ChatSession[]) : []
+      return parsed.length > 0 ? parsed[0].id : null
+    } catch {
+      return null
+    }
+  })
+
+  const [config, setConfig] = useState<NovaConfig>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.CONFIG)
+      return raw ? { ...DEFAULT_CONFIG, ...JSON.parse(raw) } : DEFAULT_CONFIG
+    } catch {
+      return DEFAULT_CONFIG
+    }
+  })
+
+  const [selectedModel, setSelectedModel] = useState<AIModelOption>(() => {
+    const savedId = localStorage.getItem(STORAGE_KEYS.MODEL_ID)
+    return HYBRID_MODELS.find((m) => m.id === savedId) ?? HYBRID_MODELS[0]
+  })
+
+  const abortControllerRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    if (!supabase) return
+
+    supabase.auth.getSession().then(({ data }) => {
+      setCurrentUser(data.session?.user ?? null)
+    })
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setCurrentUser(session?.user ?? null)
+    })
+
+    return () => subscription.unsubscribe()
+  }, [])
+
+  useEffect(() => {
+    if (!currentUser) return
+
+    let cancelled = false
+    async function loadCloudWorkspace(userId: string) {
+      const [cloudConfig, cloudSessions] = await Promise.all([
+        fetchUserConfig(userId, DEFAULT_CONFIG),
+        fetchUserSessions(userId),
+      ])
+
+      if (cancelled) return
+      setConfig(cloudConfig)
+      setSessions(cloudSessions)
+      setActiveSessionId(cloudSessions.length > 0 ? cloudSessions[0].id : null)
+    }
+
+    loadCloudWorkspace(currentUser.id)
+    return () => {
+      cancelled = true
+    }
+  }, [currentUser])
+
+  useEffect(() => {
+    if (!currentUser) {
+      localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify(sessions))
+    }
+  }, [sessions, currentUser])
+
+  useEffect(() => {
+    if (!currentUser) {
+      localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(config))
+    }
+  }, [config, currentUser])
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.MODEL_ID, selectedModel.id)
+  }, [selectedModel])
+
+  const activeSession =
+    sessions.find((s) => s.id === activeSessionId) ?? null
+  const activeMessages = activeSession ? activeSession.messages : []
+
+  function handleNewChat() {
+    if (isGenerating) handleStopGenerating()
+    setActiveSessionId(null)
+  }
+
+  function handleSaveConfig(updated: NovaConfig) {
+    setConfig(updated)
+    if (currentUser) {
+      void upsertUserConfig(currentUser.id, updated)
+    }
+  }
+
+  function handleDeleteSession(sessionId: string) {
+    setSessions((prev) => prev.filter((s) => s.id !== sessionId))
+    if (activeSessionId === sessionId) {
+      setActiveSessionId(null)
+    }
+    if (currentUser) {
+      void deleteCloudSession(sessionId)
+    }
+  }
+
+  async function handleSignOut() {
+    if (!supabase) return
+    await supabase.auth.signOut()
+    setCurrentUser(null)
+    setSessions([])
+    setActiveSessionId(null)
+    setConfig(DEFAULT_CONFIG)
+  }
+
+  function handleStopGenerating() {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+    }
+    setIsGenerating(false)
+  }
+
+  async function handleSendMessage(content: string) {
+    const now = new Date().toISOString()
+    const userMessage: ChatMessage = {
+      id: createId(),
+      role: 'user',
+      content,
+      timestamp: now,
+    }
+
+    let targetSessionId = activeSessionId
+    const updatedHistory = [...activeMessages, userMessage]
+    const activeUserId = currentUser?.id ?? null
+
+    if (!targetSessionId) {
+      const title = content.length > 36 ? `${content.slice(0, 36)}...` : content
+      const newSession: ChatSession = {
+        id: createId(),
+        title,
+        updatedAt: now,
+        messages: [userMessage],
+      }
+      targetSessionId = newSession.id
+      setSessions((prev) => [newSession, ...prev])
+      setActiveSessionId(targetSessionId)
+
+      if (activeUserId) {
+        await createCloudSession({
+          id: newSession.id,
+          userId: activeUserId,
+          title,
+          updatedAt: now,
+        })
+        void insertCloudMessage({
+          id: userMessage.id,
+          sessionId: newSession.id,
+          userId: activeUserId,
+          message: userMessage,
+        })
+      }
+    } else {
+      setSessions((prev) => {
+        const updated = prev.map((session) =>
+          session.id === targetSessionId
+            ? {
+                ...session,
+                updatedAt: now,
+                messages: [...session.messages, userMessage],
+              }
+            : session
+        )
+        const current = updated.find((s) => s.id === targetSessionId)
+        const others = updated.filter((s) => s.id !== targetSessionId)
+        return current ? [current, ...others] : updated
+      })
+
+      if (activeUserId) {
+        void insertCloudMessage({
+          id: userMessage.id,
+          sessionId: targetSessionId,
+          userId: activeUserId,
+          message: userMessage,
+        })
+      }
+    }
+
+    setIsGenerating(true)
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+
+    const capturedSessionId = targetSessionId
+    const capturedModel = selectedModel
+    const capturedConfig = config
+
+    const assistantMessageId = createId()
+    const assistantTimestamp = new Date().toISOString()
+    let hasInsertedBubble = false
+    let accumulatedReply = ''
+
+    try {
+      const finalReply = await streamChatFromBackend({
+        model: capturedModel,
+        messages: updatedHistory,
+        config: capturedConfig,
+        signal: controller.signal,
+        onToken: (token) => {
+          accumulatedReply += token
+
+          if (!hasInsertedBubble) {
+            hasInsertedBubble = true
+            setIsGenerating(false)
+            const initialAssistantMsg: ChatMessage = {
+              id: assistantMessageId,
+              role: 'assistant',
+              content: accumulatedReply,
+              timestamp: assistantTimestamp,
+              modelUsed: capturedModel.name,
+            }
+            setSessions((prev) =>
+              prev.map((session) =>
+                session.id === capturedSessionId
+                  ? {
+                      ...session,
+                      updatedAt: assistantTimestamp,
+                      messages: [...session.messages, initialAssistantMsg],
+                    }
+                  : session
+              )
+            )
+          } else {
+            setSessions((prev) =>
+              prev.map((session) =>
+                session.id === capturedSessionId
+                  ? {
+                      ...session,
+                      messages: session.messages.map((m) =>
+                        m.id === assistantMessageId
+                          ? { ...m, content: accumulatedReply }
+                          : m
+                      ),
+                    }
+                  : session
+              )
+            )
+          }
+        },
+      })
+
+      if (activeUserId && finalReply.trim()) {
+        void insertCloudMessage({
+          id: assistantMessageId,
+          sessionId: capturedSessionId,
+          userId: activeUserId,
+          message: {
+            id: assistantMessageId,
+            role: 'assistant',
+            content: finalReply,
+            timestamp: assistantTimestamp,
+            modelUsed: capturedModel.name,
+          },
+        })
+      }
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') {
+        if (activeUserId && accumulatedReply.trim()) {
+          void insertCloudMessage({
+            id: assistantMessageId,
+            sessionId: capturedSessionId,
+            userId: activeUserId,
+            message: {
+              id: assistantMessageId,
+              role: 'assistant',
+              content: accumulatedReply,
+              timestamp: assistantTimestamp,
+              modelUsed: capturedModel.name,
+            },
+          })
+        }
+        return
+      }
+
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Failed to reach LEY AI backend at http://127.0.0.1:8000.'
+
+      const errorMessage: ChatMessage = {
+        id: createId(),
+        role: 'assistant',
+        content: `⚠️ ${message}`,
+        timestamp: new Date().toISOString(),
+        modelUsed: `${capturedModel.name} (Error)`,
+      }
+
+      setSessions((prev) =>
+        prev.map((session) =>
+          session.id === capturedSessionId
+            ? {
+                ...session,
+                updatedAt: new Date().toISOString(),
+                messages: [...session.messages, errorMessage],
+              }
+            : session
+        )
+      )
+    } finally {
+      abortControllerRef.current = null
+      setIsGenerating(false)
+    }
+  }
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-[#212121] text-neutral-100">
+      <Sidebar
+        isOpen={isSidebarOpen}
+        onToggle={() => setIsSidebarOpen((prev) => !prev)}
+        sessions={sessions}
+        activeSessionId={activeSessionId}
+        onNewChat={handleNewChat}
+        onSelectSession={(id) => {
+          if (isGenerating) handleStopGenerating()
+          setActiveSessionId(id)
+        }}
+        onDeleteSession={handleDeleteSession}
+        onOpenConfig={() => setIsConfigOpen(true)}
+        userEmail={currentUser?.email ?? null}
+        onOpenAuth={() => setIsAuthOpen(true)}
+        onSignOut={handleSignOut}
+      />
+
+      <main className="flex min-w-0 flex-1 flex-col">
+        <Header
+          isSidebarOpen={isSidebarOpen}
+          onOpenSidebar={() => setIsSidebarOpen(true)}
+          onNewChat={handleNewChat}
+          models={HYBRID_MODELS}
+          selectedModel={selectedModel}
+          onSelectModel={setSelectedModel}
+          onOpenConfig={() => setIsConfigOpen(true)}
+        />
+
+        <ChatArea
+          assistantName={config.assistantName}
+          messages={activeMessages}
+          isGenerating={isGenerating}
+          onSelectStarterPrompt={handleSendMessage}
+        />
+
+        <ChatInput
+          assistantName={config.assistantName}
+          isGenerating={isGenerating}
+          memoryEnabled={config.memoryEnabled}
+          onSendMessage={handleSendMessage}
+          onStopGenerating={handleStopGenerating}
+        />
+      </main>
+
+      <NovaConfigDrawer
+        isOpen={isConfigOpen}
+        config={config}
+        defaultConfig={DEFAULT_CONFIG}
+        onClose={() => setIsConfigOpen(false)}
+        onSaveConfig={handleSaveConfig}
+      />
+
+      <AuthModal
+        isOpen={isAuthOpen}
+        onClose={() => setIsAuthOpen(false)}
+      />
+    </div>
+  )
+}
+
+export default App
