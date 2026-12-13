@@ -1,12 +1,13 @@
 import ast
 import math
 import operator
+import os
 import re
 from typing import Any
+from urllib.parse import quote_plus
 
 import httpx
 from bs4 import BeautifulSoup
-from ddgs import DDGS
 
 # Safe AST math operators
 _ALLOWED_OPERATORS = {
@@ -61,22 +62,89 @@ def _eval_ast(node: ast.AST) -> float:
     raise ValueError("Unsupported mathematical expression.")
 
 
-def web_search(query: str, max_results: int = 5) -> str:
-    """Search the live internet for up-to-date facts, documentation, news, or comparisons."""
-    try:
-        results = DDGS().text(query, max_results=min(max_results, 8))
-        if not results:
-            return f"No web search results found for '{query}'."
+async def _search_tavily(query: str, max_results: int) -> str | None:
+    api_key = os.getenv("TAVILY_API_KEY", "").strip()
+    if not api_key:
+        return None
 
-        formatted = []
-        for idx, item in enumerate(results, start=1):
-            title = item.get("title", "Untitled")
-            href = item.get("href", "")
-            body = item.get("body", "")
-            formatted.append(f"{idx}. {title}\n   URL: {href}\n   Summary: {body}")
-        return "\n\n".join(formatted)
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            "https://api.tavily.com/search",
+            json={
+                "api_key": api_key,
+                "query": query,
+                "max_results": min(max_results, 6),
+                "include_answer": True,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+    lines: list[str] = []
+    if data.get("answer"):
+        lines.append(f"Direct Answer Summary: {data['answer']}\n")
+
+    for idx, item in enumerate(data.get("results", []), start=1):
+        title = item.get("title", "Untitled")
+        url = item.get("url", "")
+        content = item.get("content", "")
+        lines.append(f"{idx}. {title}\n   URL: {url}\n   Snippet: {content}")
+
+    return "\n\n".join(lines) if lines else None
+
+
+async def _search_ddg_html(query: str, max_results: int) -> str | None:
+    url = f"https://html.duckduckgo.com/html/?q={quote_plus(query)}"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        resp = await client.get(url, headers=headers)
+        resp.raise_for_status()
+
+    soup = BeautifulSoup(resp.text, "html.parser")
+    results = soup.select(".result")
+    if not results:
+        return None
+
+    formatted: list[str] = []
+    for idx, res in enumerate(results[:max_results], start=1):
+        title_el = res.select_one(".result__a")
+        snippet_el = res.select_one(".result__snippet")
+        if not title_el:
+            continue
+        title = title_el.get_text(strip=True)
+        href = title_el.get("href", "")
+        snippet = snippet_el.get_text(strip=True) if snippet_el else ""
+        formatted.append(f"{idx}. {title}\n   URL: {href}\n   Snippet: {snippet}")
+
+    return "\n\n".join(formatted) if formatted else None
+
+
+async def web_search(query: str, max_results: int = 5) -> str:
+    """Search the live internet using Tavily (if configured) with DuckDuckGo HTML fallback."""
+    errors: list[str] = []
+
+    try:
+        tavily_out = await _search_tavily(query, max_results)
+        if tavily_out:
+            return tavily_out
     except Exception as exc:
-        return f"Web search error: {exc}"
+        errors.append(f"Tavily: {exc}")
+
+    try:
+        ddg_out = await _search_ddg_html(query, max_results)
+        if ddg_out:
+            return ddg_out
+    except Exception as exc:
+        errors.append(f"DDG: {exc}")
+
+    detail = f" ({'; '.join(errors)})" if errors else ""
+    return (
+        f"Live search returned no results for '{query}'{detail}. "
+        "Inform the user transparently that live search could not retrieve current data, and do NOT invent URLs or outdated figures."
+    )
 
 
 async def read_webpage(url: str) -> str:
@@ -88,7 +156,9 @@ async def read_webpage(url: str) -> str:
         async with httpx.AsyncClient(
             follow_redirects=True,
             timeout=12.0,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; LEY-AI-Agent/1.0)"},
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            },
         ) as client:
             resp = await client.get(url)
             resp.raise_for_status()
@@ -124,7 +194,7 @@ async def execute_tool(name: str, args: dict[str, Any]) -> tuple[str, str]:
     if name == "web_search":
         query = str(args.get("query", "")).strip()
         status = f"Searching the web for \"{query}\"..."
-        output = web_search(query=query)
+        output = await web_search(query=query)
         return status, output
 
     if name == "read_webpage":
