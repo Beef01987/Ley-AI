@@ -16,10 +16,11 @@ AGENT_SYSTEM_ADDON = (
     "- `web_search(query)`: Search the live web for current events, facts, documentation, or comparisons.\n"
     "- `read_webpage(url)`: Fetch and read the full text of a specific webpage URL.\n"
     "- `calculate_expression(expression)`: Safely evaluate exact arithmetic or scientific math.\n\n"
-    "For complex, multi-step, or time-sensitive tasks:\n"
-    "1. Break the task into logical steps and call tools as needed (you can chain searches, read pages, and verify calculations).\n"
-    "2. Cite source URLs clearly when presenting web research.\n"
-    "3. Only call tools when helpful—for simple greetings, creative writing, or general knowledge you already know reliably, answer directly."
+    "Execution rules:\n"
+    "1. Be efficient: aim to gather what you need in 1 to 3 tool calls, then synthesize a clear final response.\n"
+    "2. Never repeat the exact same search query or URL twice.\n"
+    "3. If a webpage blocks scraping or returns an error, do not retry it—use the search summaries or try one alternative query, then answer.\n"
+    "4. Cite source URLs clearly when presenting web research."
 )
 
 GEMINI_TOOLS = [
@@ -116,7 +117,7 @@ OPENAI_STYLE_TOOLS = [
     },
 ]
 
-MAX_AGENT_STEPS = 6
+MAX_AGENT_STEPS = 5
 
 
 def build_system_instruction(request: ChatRequest) -> str:
@@ -169,6 +170,7 @@ async def call_gemini(request: ChatRequest, system_instruction: str) -> str:
 
     client = genai.Client(api_key=api_key)
     contents = _build_gemini_contents(request)
+    seen_calls: set[str] = set()
 
     try:
         for _step in range(MAX_AGENT_STEPS):
@@ -192,7 +194,13 @@ async def call_gemini(request: ChatRequest, system_instruction: str) -> str:
             tool_response_parts = []
             for fc in function_calls:
                 args = dict(fc.args) if fc.args else {}
-                _status, output = await execute_tool(fc.name, args)
+                call_sig = f"{fc.name}:{json.dumps(args, sort_keys=True)}"
+                if call_sig in seen_calls:
+                    output = "Already executed this exact tool call. Use the information you already have to write the final answer now."
+                else:
+                    seen_calls.add(call_sig)
+                    _status, output = await execute_tool(fc.name, args)
+
                 tool_response_parts.append(
                     types.Part.from_function_response(
                         name=fc.name,
@@ -202,7 +210,26 @@ async def call_gemini(request: ChatRequest, system_instruction: str) -> str:
 
             contents.append(types.Content(role="user", parts=tool_response_parts))
 
-        return "(Reached maximum agent reasoning steps.)"
+        # Force final synthesis without tools so it always answers from gathered context
+        contents.append(
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part.from_text(
+                        text="Stop calling tools and write the complete, well-structured final answer now using everything gathered above."
+                    )
+                ],
+            )
+        )
+        final_response = await client.aio.models.generate_content(
+            model=request.model,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                temperature=request.config.temperature,
+            ),
+        )
+        return final_response.text or "(No text returned by Gemini.)"
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Gemini API error: {exc}") from exc
 
@@ -218,6 +245,7 @@ async def stream_gemini_events(
 
     client = genai.Client(api_key=api_key)
     contents = _build_gemini_contents(request)
+    seen_calls: set[str] = set()
 
     for _step in range(MAX_AGENT_STEPS):
         response = await client.aio.models.generate_content(
@@ -232,7 +260,6 @@ async def stream_gemini_events(
 
         function_calls = response.function_calls or []
         if not function_calls:
-            # Final answer ready—stream smoothly in natural chunks
             final_text = response.text or "(No text returned by Gemini.)"
             chunk_size = 24
             for i in range(0, len(final_text), chunk_size):
@@ -245,8 +272,14 @@ async def stream_gemini_events(
         tool_response_parts = []
         for fc in function_calls:
             args = dict(fc.args) if fc.args else {}
-            status_label, output = await execute_tool(fc.name, args)
-            yield {"status": status_label}
+            call_sig = f"{fc.name}:{json.dumps(args, sort_keys=True)}"
+            if call_sig in seen_calls:
+                output = "Already executed this exact tool call. Synthesize your final answer now using the gathered data."
+            else:
+                seen_calls.add(call_sig)
+                status_label, output = await execute_tool(fc.name, args)
+                yield {"status": status_label}
+
             tool_response_parts.append(
                 types.Part.from_function_response(
                     name=fc.name,
@@ -256,7 +289,30 @@ async def stream_gemini_events(
 
         contents.append(types.Content(role="user", parts=tool_response_parts))
 
-    yield {"token": "\n\n*(Reached maximum agent steps—here is what I gathered so far.)*"}
+    # Forced final synthesis step (tools disabled)
+    yield {"status": "Synthesizing final answer..."}
+    contents.append(
+        types.Content(
+            role="user",
+            parts=[
+                types.Part.from_text(
+                    text="Stop calling tools and write the complete, well-structured final answer now using everything gathered above."
+                )
+            ],
+        )
+    )
+    final_response = await client.aio.models.generate_content(
+        model=request.model,
+        contents=contents,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            temperature=request.config.temperature,
+        ),
+    )
+    final_text = final_response.text or "(No text returned by Gemini.)"
+    chunk_size = 24
+    for i in range(0, len(final_text), chunk_size):
+        yield {"token": final_text[i : i + chunk_size]}
 
 
 async def _run_openai_compatible_agent(
@@ -267,6 +323,7 @@ async def _run_openai_compatible_agent(
     max_tokens: int | None = None,
 ) -> AsyncGenerator[dict, None]:
     working_messages = list(messages)
+    seen_calls: set[str] = set()
 
     for _step in range(MAX_AGENT_STEPS):
         kwargs: dict = {
@@ -299,8 +356,14 @@ async def _run_openai_compatible_agent(
             except json.JSONDecodeError:
                 fn_args = {}
 
-            status_label, output = await execute_tool(fn_name, fn_args)
-            yield {"status": status_label}
+            call_sig = f"{fn_name}:{json.dumps(fn_args, sort_keys=True)}"
+            if call_sig in seen_calls:
+                output = "Already executed this exact tool call. Synthesize your final answer now."
+            else:
+                seen_calls.add(call_sig)
+                status_label, output = await execute_tool(fn_name, fn_args)
+                yield {"status": status_label}
+
             working_messages.append(
                 {
                     "role": "tool",
@@ -308,6 +371,27 @@ async def _run_openai_compatible_agent(
                     "content": output,
                 }
             )
+
+    # Forced final synthesis without tools
+    yield {"status": "Synthesizing final answer..."}
+    working_messages.append(
+        {
+            "role": "user",
+            "content": "Stop calling tools and write the complete, well-structured final answer now using everything gathered above.",
+        }
+    )
+    final_kwargs: dict = {
+        "model": model,
+        "messages": working_messages,
+        "temperature": temperature,
+    }
+    if max_tokens is not None:
+        final_kwargs["max_tokens"] = max_tokens
+    final_completion = await client.chat.completions.create(**final_kwargs)
+    final_text = final_completion.choices[0].message.content or ""
+    chunk_size = 24
+    for i in range(0, len(final_text), chunk_size):
+        yield {"token": final_text[i : i + chunk_size]}
 
 
 async def call_groq(request: ChatRequest, system_instruction: str) -> str:
