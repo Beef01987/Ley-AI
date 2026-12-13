@@ -120,6 +120,11 @@ OPENAI_STYLE_TOOLS = [
 MAX_AGENT_STEPS = 5
 
 
+def _is_gemini_quota_error(exc: Exception) -> bool:
+    msg = str(exc).upper()
+    return "429" in msg or "RESOURCE_EXHAUSTED" in msg or "QUOTA" in msg
+
+
 def build_system_instruction(request: ChatRequest) -> str:
     """Combine assistant identity, personality prompt, agent tool guidance, and optional memory notes."""
     parts = [
@@ -593,7 +598,19 @@ async def generate_hybrid_reply(request: ChatRequest) -> str:
     system_instruction = build_system_instruction(request)
 
     if request.provider == "gemini":
-        return await call_gemini(request, system_instruction)
+        try:
+            return await call_gemini(request, system_instruction)
+        except HTTPException as exc:
+            if _is_gemini_quota_error(exc) and os.getenv("GROQ_API_KEY", "").strip():
+                fallback_req = request.model_copy(
+                    update={"provider": "groq", "model": "openai/gpt-oss-120b"}
+                )
+                reply = await call_groq(fallback_req, system_instruction)
+                return (
+                    "*(Gemini free-tier quota reached — automatically switched to GPT-OSS 120B)*\n\n"
+                    + reply
+                )
+            raise
     if request.provider == "groq":
         return await call_groq(request, system_instruction)
     if request.provider == "openai":
@@ -607,13 +624,34 @@ async def generate_hybrid_reply(request: ChatRequest) -> str:
 
 
 async def stream_hybrid_sse(request: ChatRequest) -> AsyncGenerator[str, None]:
-    """Yield Server-Sent Events (SSE) JSON frames for agent tool status & real-time token streaming."""
+    """Yield Server-Sent Events (SSE) JSON frames with automatic Groq fallback on Gemini 429 quota limits."""
     system_instruction = build_system_instruction(request)
 
     try:
         if request.provider == "gemini":
-            generator = stream_gemini_events(request, system_instruction)
-        elif request.provider == "groq":
+            try:
+                async for event in stream_gemini_events(request, system_instruction):
+                    yield f"data: {json.dumps(event)}\n\n"
+                yield f"data: {json.dumps({'done': True})}\n\n"
+                return
+            except Exception as gemini_exc:
+                if (
+                    _is_gemini_quota_error(gemini_exc)
+                    and os.getenv("GROQ_API_KEY", "").strip()
+                ):
+                    yield f"data: {json.dumps({'status': 'Gemini quota reached — falling back to GPT-OSS 120B (Groq)...'})}\n\n"
+                    fallback_req = request.model_copy(
+                        update={"provider": "groq", "model": "openai/gpt-oss-120b"}
+                    )
+                    async for event in stream_groq_events(
+                        fallback_req, system_instruction
+                    ):
+                        yield f"data: {json.dumps(event)}\n\n"
+                    yield f"data: {json.dumps({'done': True})}\n\n"
+                    return
+                raise
+
+        if request.provider == "groq":
             generator = stream_groq_events(request, system_instruction)
         elif request.provider == "openai":
             generator = stream_openai_events(request, system_instruction)
