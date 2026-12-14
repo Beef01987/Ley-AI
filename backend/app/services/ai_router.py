@@ -117,6 +117,19 @@ OPENAI_STYLE_TOOLS = [
     },
 ]
 
+_TOOL_NAME_ALIASES = {
+    "web_search": "web_search",
+    "search_web": "web_search",
+    "search": "web_search",
+    "read_webpage": "read_webpage",
+    "web_read_page": "read_webpage",
+    "read_page": "read_webpage",
+    "fetch_url": "read_webpage",
+    "calculate_expression": "calculate_expression",
+    "calculate": "calculate_expression",
+    "calc": "calculate_expression",
+}
+
 MAX_AGENT_STEPS = 5
 
 
@@ -392,11 +405,26 @@ async def _run_openai_compatible_agent(
         working_messages.append(choice_msg.model_dump(exclude_none=True))
 
         for tc in tool_calls:
-            fn_name = tc.function.name
+            raw_fn_name = tc.function.name
+            fn_name = _TOOL_NAME_ALIASES.get(raw_fn_name, raw_fn_name)
             try:
                 fn_args = json.loads(tc.function.arguments or "{}")
             except json.JSONDecodeError:
                 fn_args = {}
+
+            if fn_name not in {"web_search", "read_webpage", "calculate_expression"}:
+                output = (
+                    f"Tool '{raw_fn_name}' is unavailable. Use only 'web_search', "
+                    "'read_webpage', or 'calculate_expression' to answer the user."
+                )
+                working_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": output,
+                    }
+                )
+                continue
 
             call_sig = f"{fn_name}:{json.dumps(fn_args, sort_keys=True)}"
             if call_sig in seen_calls:
