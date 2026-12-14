@@ -14,6 +14,19 @@ interface CodeBlockProps {
   code: string
 }
 
+function normalizeMarkdown(raw: string): string {
+  // 1. Strip OpenAI/GPT-OSS internal citation tokens like 【1†L1-L10】
+  let cleaned = raw.replace(/【[^】]+】/g, '')
+
+  // 2. Ensure a blank line exists before Markdown table headers so remark-gfm always parses them
+  cleaned = cleaned.replace(
+    /([^\n])\n(\|[^\n]+\|\n\|[\s:|-]+\|)/g,
+    '$1\n\n$2'
+  )
+
+  return cleaned
+}
+
 function CodeBlock({ language, code }: CodeBlockProps) {
   const [copied, setCopied] = useState(false)
 
@@ -71,6 +84,8 @@ function CodeBlock({ language, code }: CodeBlockProps) {
 }
 
 export function MarkdownRenderer({ content }: MarkdownRendererProps) {
+  const normalizedContent = normalizeMarkdown(content)
+
   return (
     <div className="space-y-3 text-[15px] leading-relaxed text-neutral-200">
       <ReactMarkdown
@@ -162,7 +177,7 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
           },
         }}
       >
-        {content}
+        {normalizedContent}
       </ReactMarkdown>
     </div>
   )

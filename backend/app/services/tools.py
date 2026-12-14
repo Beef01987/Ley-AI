@@ -73,7 +73,7 @@ async def _search_tavily(query: str, max_results: int) -> str | None:
             json={
                 "api_key": api_key,
                 "query": query,
-                "max_results": min(max_results, 6),
+                "max_results": min(max_results, 5),
                 "include_answer": True,
             },
         )
@@ -87,7 +87,7 @@ async def _search_tavily(query: str, max_results: int) -> str | None:
     for idx, item in enumerate(data.get("results", []), start=1):
         title = item.get("title", "Untitled")
         url = item.get("url", "")
-        content = item.get("content", "")
+        content = item.get("content", "")[:450]
         lines.append(f"{idx}. {title}\n   URL: {url}\n   Snippet: {content}")
 
     return "\n\n".join(lines) if lines else None
@@ -116,27 +116,27 @@ async def _search_ddg_html(query: str, max_results: int) -> str | None:
             continue
         title = title_el.get_text(strip=True)
         href = title_el.get("href", "")
-        snippet = snippet_el.get_text(strip=True) if snippet_el else ""
+        snippet = (snippet_el.get_text(strip=True) if snippet_el else "")[:450]
         formatted.append(f"{idx}. {title}\n   URL: {href}\n   Snippet: {snippet}")
 
     return "\n\n".join(formatted) if formatted else None
 
 
-async def web_search(query: str, max_results: int = 5) -> str:
+async def web_search(query: str, max_results: int = 4) -> str:
     """Search the live internet using Tavily (if configured) with DuckDuckGo HTML fallback."""
     errors: list[str] = []
 
     try:
         tavily_out = await _search_tavily(query, max_results)
         if tavily_out:
-            return tavily_out
+            return tavily_out[:2500]
     except Exception as exc:
         errors.append(f"Tavily: {exc}")
 
     try:
         ddg_out = await _search_ddg_html(query, max_results)
         if ddg_out:
-            return ddg_out
+            return ddg_out[:2500]
     except Exception as exc:
         errors.append(f"DDG: {exc}")
 
@@ -170,7 +170,7 @@ async def read_webpage(url: str) -> str:
         text = re.sub(r"\s+", " ", soup.get_text(separator=" ")).strip()
         if not text:
             return "Page loaded, but no readable text was extracted."
-        return text[:12000]
+        return text[:3500]
     except Exception as exc:
         return f"Failed to read '{url}': {exc}"
 

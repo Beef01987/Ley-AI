@@ -2,6 +2,7 @@ import base64
 import json
 import os
 from collections.abc import AsyncGenerator
+from datetime import datetime, timezone
 import httpx
 from fastapi import HTTPException
 from google import genai
@@ -163,9 +164,21 @@ def _prepare_compact_messages(
 
 
 def build_system_instruction(request: ChatRequest) -> str:
-    """Combine assistant identity, personality prompt, agent tool guidance, and optional memory notes."""
+    """Combine assistant identity, current date, personality prompt, agent tool guidance, and optional memory notes."""
+    now_utc = datetime.now(timezone.utc)
+    today_str = now_utc.strftime("%B %d, %Y")
+    current_year = now_utc.year
+
+    temporal_and_formatting_rules = (
+        f"Current Date: {today_str} (Year: {current_year}).\n"
+        f"- For any 'current', 'latest', 'today', or time-sensitive query, ALWAYS include '{current_year}' in your `web_search` query and prioritize {current_year} results over older years.\n"
+        f"- Never present 2023 or 2024 news as 'current' when today is {today_str}.\n"
+        "- Markdown Formatting Rule: Whenever you output a Markdown table, ALWAYS place a blank line before the header row and put every row on its own separate line starting and ending with `|`."
+    )
+
     parts = [
         f"Your name is {request.config.assistantName}.",
+        temporal_and_formatting_rules,
         request.config.personalityPrompt.strip(),
         AGENT_SYSTEM_ADDON,
     ]
