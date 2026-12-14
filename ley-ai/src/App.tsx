@@ -83,6 +83,7 @@ const STORAGE_KEYS = {
   CONFIG: 'ley_ai_config_v1',
   MODEL_ID: 'ley_ai_selected_model_v1',
   VOICE_REPLY: 'ley_ai_voice_reply_v1',
+  TAB_ACTIVE_SESSION: 'ley_ai_tab_active_session_v1',
 }
 
 function createId(): string {
@@ -123,8 +124,15 @@ export function App() {
     }
   })
 
-  // Always start on a fresh New Chat when opening the website
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  // New window / new tab has empty sessionStorage -> starts on New Chat.
+  // Refreshing an existing tab preserves sessionStorage -> stays in that tab's active chat.
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem(STORAGE_KEYS.TAB_ACTIVE_SESSION) || null
+    } catch {
+      return null
+    }
+  })
 
   const [config, setConfig] = useState<NovaConfig>(() => {
     try {
@@ -141,6 +149,19 @@ export function App() {
   })
 
   const abortControllerRef = useRef<AbortController | null>(null)
+
+  // Keep per-tab activeSessionId synced to sessionStorage
+  useEffect(() => {
+    try {
+      if (activeSessionId) {
+        sessionStorage.setItem(STORAGE_KEYS.TAB_ACTIVE_SESSION, activeSessionId)
+      } else {
+        sessionStorage.removeItem(STORAGE_KEYS.TAB_ACTIVE_SESSION)
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeSessionId])
 
   function stopSpeaking() {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -214,8 +235,19 @@ export function App() {
       if (cancelled) return
       setConfig(cloudConfig)
       setSessions(cloudSessions)
-      // Keep activeSessionId null on initial website open so it starts on a fresh New Chat
-      setActiveSessionId(null)
+
+      // Restore tab session only if this tab was refreshed while inside a valid cloud session
+      const savedTabSessionId = sessionStorage.getItem(
+        STORAGE_KEYS.TAB_ACTIVE_SESSION
+      )
+      if (
+        savedTabSessionId &&
+        cloudSessions.some((s) => s.id === savedTabSessionId)
+      ) {
+        setActiveSessionId(savedTabSessionId)
+      } else {
+        setActiveSessionId(null)
+      }
     }
 
     loadCloudWorkspace(currentUser.id)
