@@ -68,7 +68,16 @@ export async function streamChatFromBackend(params: {
   })
 
   if (!response.ok || !response.body) {
-    throw new Error(`Streaming connection failed (${response.status}).`)
+    let detail = `Streaming connection failed (${response.status}).`
+    try {
+      const errBody = await response.json()
+      if (errBody?.detail) {
+        detail = `Streaming connection failed (${response.status}): ${JSON.stringify(errBody.detail)}`
+      }
+    } catch {
+      // Fallback to status code message
+    }
+    throw new Error(detail)
   }
 
   const reader = response.body.getReader()
