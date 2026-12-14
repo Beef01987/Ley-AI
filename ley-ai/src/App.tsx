@@ -123,15 +123,8 @@ export function App() {
     }
   })
 
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEYS.SESSIONS)
-      const parsed = raw ? (JSON.parse(raw) as ChatSession[]) : []
-      return parsed.length > 0 ? parsed[0].id : null
-    } catch {
-      return null
-    }
-  })
+  // Always start on a fresh New Chat when opening the website
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
 
   const [config, setConfig] = useState<NovaConfig>(() => {
     try {
@@ -221,7 +214,8 @@ export function App() {
       if (cancelled) return
       setConfig(cloudConfig)
       setSessions(cloudSessions)
-      setActiveSessionId(cloudSessions.length > 0 ? cloudSessions[0].id : null)
+      // Keep activeSessionId null on initial website open so it starts on a fresh New Chat
+      setActiveSessionId(null)
     }
 
     loadCloudWorkspace(currentUser.id)
@@ -300,79 +294,15 @@ export function App() {
     setIsGenerating(false)
   }
 
-  async function handleSendMessage(content: string, attachments?: ChatAttachment[]) {
-    stopSpeaking()
-    setAgentStatus(null)
-    const now = new Date().toISOString()
-    const userMessage: ChatMessage = {
-      id: createId(),
-      role: 'user',
-      content,
-      timestamp: now,
-      attachments,
-    }
-
-    let targetSessionId = activeSessionId
-    const updatedHistory = [...activeMessages, userMessage]
-    const activeUserId = currentUser?.id ?? null
-
-    if (!targetSessionId) {
-      const title = content.length > 36 ? `${content.slice(0, 36)}...` : content
-      const newSession: ChatSession = {
-        id: createId(),
-        title,
-        updatedAt: now,
-        messages: [userMessage],
-      }
-      targetSessionId = newSession.id
-      setSessions((prev) => [newSession, ...prev])
-      setActiveSessionId(targetSessionId)
-
-      if (activeUserId) {
-        await createCloudSession({
-          id: newSession.id,
-          userId: activeUserId,
-          title,
-          updatedAt: now,
-        })
-        void insertCloudMessage({
-          id: userMessage.id,
-          sessionId: newSession.id,
-          userId: activeUserId,
-          message: userMessage,
-        })
-      }
-    } else {
-      setSessions((prev) => {
-        const updated = prev.map((session) =>
-          session.id === targetSessionId
-            ? {
-                ...session,
-                updatedAt: now,
-                messages: [...session.messages, userMessage],
-              }
-            : session
-        )
-        const current = updated.find((s) => s.id === targetSessionId)
-        const others = updated.filter((s) => s.id !== targetSessionId)
-        return current ? [current, ...others] : updated
-      })
-
-      if (activeUserId) {
-        void insertCloudMessage({
-          id: userMessage.id,
-          sessionId: targetSessionId,
-          userId: activeUserId,
-          message: userMessage,
-        })
-      }
-    }
-
+  async function runAssistantStream(
+    capturedSessionId: string,
+    historyForBackend: ChatMessage[],
+    activeUserId: string | null
+  ) {
     setIsGenerating(true)
     const controller = new AbortController()
     abortControllerRef.current = controller
 
-    const capturedSessionId = targetSessionId
     const capturedModel = selectedModel
     const capturedConfig = config
     const shouldSpeak = voiceReplyEnabled
@@ -385,7 +315,7 @@ export function App() {
     try {
       const finalReply = await streamChatFromBackend({
         model: capturedModel,
-        messages: updatedHistory,
+        messages: historyForBackend,
         config: capturedConfig,
         signal: controller.signal,
         onStatus: (status) => {
@@ -503,6 +433,126 @@ export function App() {
     }
   }
 
+  async function handleSendMessage(content: string, attachments?: ChatAttachment[]) {
+    stopSpeaking()
+    setAgentStatus(null)
+    const now = new Date().toISOString()
+    const userMessage: ChatMessage = {
+      id: createId(),
+      role: 'user',
+      content,
+      timestamp: now,
+      attachments,
+    }
+
+    let targetSessionId = activeSessionId
+    const updatedHistory = [...activeMessages, userMessage]
+    const activeUserId = currentUser?.id ?? null
+
+    if (!targetSessionId) {
+      const title = content.length > 36 ? `${content.slice(0, 36)}...` : content
+      const newSession: ChatSession = {
+        id: createId(),
+        title,
+        updatedAt: now,
+        messages: [userMessage],
+      }
+      targetSessionId = newSession.id
+      setSessions((prev) => [newSession, ...prev])
+      setActiveSessionId(targetSessionId)
+
+      if (activeUserId) {
+        await createCloudSession({
+          id: newSession.id,
+          userId: activeUserId,
+          title,
+          updatedAt: now,
+        })
+        void insertCloudMessage({
+          id: userMessage.id,
+          sessionId: newSession.id,
+          userId: activeUserId,
+          message: userMessage,
+        })
+      }
+    } else {
+      setSessions((prev) => {
+        const updated = prev.map((session) =>
+          session.id === targetSessionId
+            ? {
+                ...session,
+                updatedAt: now,
+                messages: [...session.messages, userMessage],
+              }
+            : session
+        )
+        const current = updated.find((s) => s.id === targetSessionId)
+        const others = updated.filter((s) => s.id !== targetSessionId)
+        return current ? [current, ...others] : updated
+      })
+
+      if (activeUserId) {
+        void insertCloudMessage({
+          id: userMessage.id,
+          sessionId: targetSessionId,
+          userId: activeUserId,
+          message: userMessage,
+        })
+      }
+    }
+
+    await runAssistantStream(targetSessionId, updatedHistory, activeUserId)
+  }
+
+  async function handleEditMessage(messageId: string, newContent: string) {
+    if (!activeSessionId) return
+    if (isGenerating) handleStopGenerating()
+    stopSpeaking()
+    setAgentStatus(null)
+
+    const targetIndex = activeMessages.findIndex((m) => m.id === messageId)
+    if (targetIndex === -1) return
+
+    const now = new Date().toISOString()
+    const originalMsg = activeMessages[targetIndex]
+    const editedUserMessage: ChatMessage = {
+      ...originalMsg,
+      id: createId(),
+      content: newContent,
+      timestamp: now,
+    }
+
+    const truncatedHistory = [
+      ...activeMessages.slice(0, targetIndex),
+      editedUserMessage,
+    ]
+    const capturedSessionId = activeSessionId
+    const activeUserId = currentUser?.id ?? null
+
+    setSessions((prev) =>
+      prev.map((session) =>
+        session.id === capturedSessionId
+          ? {
+              ...session,
+              updatedAt: now,
+              messages: truncatedHistory,
+            }
+          : session
+      )
+    )
+
+    if (activeUserId) {
+      void insertCloudMessage({
+        id: editedUserMessage.id,
+        sessionId: capturedSessionId,
+        userId: activeUserId,
+        message: editedUserMessage,
+      })
+    }
+
+    await runAssistantStream(capturedSessionId, truncatedHistory, activeUserId)
+  }
+
   return (
     <div className="relative flex h-[100dvh] w-screen overflow-hidden bg-[#212121] text-neutral-100">
       {/* Mobile Backdrop Overlay when Sidebar Drawer is Open */}
@@ -554,6 +604,7 @@ export function App() {
           messages={activeMessages}
           isGenerating={isGenerating}
           onSelectStarterPrompt={handleSendMessage}
+          onEditMessage={handleEditMessage}
         />
 
         {agentStatus && (
