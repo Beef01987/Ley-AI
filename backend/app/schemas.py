@@ -1,19 +1,18 @@
 from typing import Literal
 from pydantic import BaseModel, Field
 
-AIProvider = Literal["gemini", "groq", "openai", "ollama"]
 
-
-class AttachmentSchema(BaseModel):
+class ChatAttachmentSchema(BaseModel):
     name: str
     mimeType: str
-    dataBase64: str
+    dataBase64: str | None = None
+    extractedText: str | None = None
 
 
 class ChatMessageSchema(BaseModel):
     role: Literal["user", "assistant", "system"]
     content: str
-    attachments: list[AttachmentSchema] = []
+    attachments: list[ChatAttachmentSchema] = Field(default_factory=list)
 
 
 class NovaConfigSchema(BaseModel):
@@ -23,17 +22,17 @@ class NovaConfigSchema(BaseModel):
     )
     memoryEnabled: bool = True
     customMemoryNotes: str = ""
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    temperature: float = 0.7
 
 
 class ChatRequest(BaseModel):
-    provider: AIProvider
+    provider: Literal["gemini", "groq", "openai", "ollama"]
     model: str
     messages: list[ChatMessageSchema]
-    config: NovaConfigSchema
+    config: NovaConfigSchema = Field(default_factory=NovaConfigSchema)
 
 
 class ChatResponse(BaseModel):
     reply: str
-    provider: AIProvider
+    provider: str
     model: str
