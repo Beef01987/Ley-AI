@@ -4,6 +4,7 @@ import {
   Brain,
   FileText,
   Image as ImageIcon,
+  Loader2,
   Mic,
   MicOff,
   Paperclip,
@@ -12,6 +13,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react'
+import { extractDocumentText } from '../services/novaApi'
 import type { ChatAttachment } from '../types/nova'
 
 interface ChatInputProps {
@@ -47,28 +49,6 @@ const TEXT_EXTENSIONS = new Set([
   'log',
 ])
 
-async function extractPdfText(file: File): Promise<string> {
-  const pdfjs = await import('pdfjs-dist')
-  pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-    'pdfjs-dist/build/pdf.worker.min.mjs',
-    import.meta.url
-  ).toString()
-
-  const buffer = await file.arrayBuffer()
-  const pdf = await pdfjs.getDocument({ data: buffer }).promise
-  const pages: string[] = []
-
-  for (let pageNum = 1; pageNum <= Math.min(pdf.numPages, 25); pageNum++) {
-    const page = await pdf.getPage(pageNum)
-    const content = await page.getTextContent()
-    const pageText = content.items
-      .map((item) => ('str' in item ? item.str : ''))
-      .join(' ')
-    pages.push(`--- Page ${pageNum} ---\n${pageText}`)
-  }
-  return pages.join('\n\n')
-}
-
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -96,6 +76,7 @@ export function ChatInput({
 }: ChatInputProps) {
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+  const [isExtracting, setIsExtracting] = useState(false)
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
   const [isListening, setIsListening] = useState(false)
   const [voiceStatus, setVoiceStatus] = useState<string | null>(null)
@@ -123,53 +104,62 @@ export function ChatInput({
   async function processFiles(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return
     setAttachmentError(null)
+    setIsExtracting(true)
 
     const added: ChatAttachment[] = []
 
-    for (const file of Array.from(fileList)) {
-      if (file.size > 10 * 1024 * 1024) {
-        setAttachmentError(`"${file.name}" exceeds the 10 MB limit.`)
-        continue
-      }
+    try {
+      for (const file of Array.from(fileList)) {
+        if (file.size > 10 * 1024 * 1024) {
+          setAttachmentError(`"${file.name}" exceeds the 10 MB limit.`)
+          continue
+        }
 
-      const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+        const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
 
-      if (file.type.startsWith('image/')) {
-        const dataBase64 = await fileToBase64(file)
-        added.push({
-          name: file.name,
-          mimeType: file.type,
-          dataBase64,
-        })
-      } else if (ext === 'pdf' || file.type === 'application/pdf') {
-        try {
-          const text = await extractPdfText(file)
+        if (file.type.startsWith('image/')) {
+          const dataBase64 = await fileToBase64(file)
           added.push({
             name: file.name,
-            mimeType: 'application/pdf',
+            mimeType: file.type,
+            dataBase64,
+          })
+        } else if (
+          ext === 'pdf' ||
+          ext === 'docx' ||
+          file.type === 'application/pdf' ||
+          file.type ===
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        ) {
+          try {
+            const extracted = await extractDocumentText(file)
+            added.push(extracted)
+          } catch (err) {
+            setAttachmentError(
+              err instanceof Error
+                ? err.message
+                : `Could not read "${file.name}".`
+            )
+          }
+        } else if (TEXT_EXTENSIONS.has(ext) || file.type.startsWith('text/')) {
+          const text = await file.text()
+          added.push({
+            name: file.name,
+            mimeType: file.type || 'text/plain',
             extractedText: text.slice(0, 30000),
           })
-        } catch {
+        } else {
           setAttachmentError(
-            `Could not read PDF "${file.name}". Ensure pdfjs-dist is installed.`
+            `Unsupported file type: "${file.name}". Use PDF, DOCX, images, or code/text files.`
           )
         }
-      } else if (TEXT_EXTENSIONS.has(ext) || file.type.startsWith('text/')) {
-        const text = await file.text()
-        added.push({
-          name: file.name,
-          mimeType: file.type || 'text/plain',
-          extractedText: text.slice(0, 30000),
-        })
-      } else {
-        setAttachmentError(
-          `Unsupported file type: "${file.name}". Use images, PDFs, or text/code files.`
-        )
       }
-    }
 
-    if (added.length > 0) {
-      setAttachments((prev) => [...prev, ...added])
+      if (added.length > 0) {
+        setAttachments((prev) => [...prev, ...added])
+      }
+    } finally {
+      setIsExtracting(false)
     }
   }
 
@@ -191,7 +181,6 @@ export function ChatInput({
       return
     }
 
-    // Stop any ongoing speech playback before listening
     onStopSpeaking()
 
     const recognition = new SpeechRecognitionAPI()
@@ -265,26 +254,20 @@ export function ChatInput({
   }
 
   function submitWithPayload(text: string, currentAttachments: ChatAttachment[]) {
-    if ((!text && currentAttachments.length === 0) || isGenerating) return
+    if ((!text && currentAttachments.length === 0) || isGenerating || isExtracting) {
+      return
+    }
 
-    const docBlocks = currentAttachments
-      .filter((att) => att.extractedText)
-      .map(
-        (att) =>
-          `[Attached File: ${att.name}]\n\`\`\`\n${att.extractedText}\n\`\`\``
-      )
-      .join('\n\n')
+    const promptText =
+      text ||
+      `Analyze the attached file${currentAttachments.length > 1 ? 's' : ''}: ${currentAttachments
+        .map((a) => a.name)
+        .join(', ')}`
 
-    const imageNames = currentAttachments
-      .filter((att) => att.dataBase64)
-      .map((att) => `[Attached Image: ${att.name}]`)
-      .join(' ')
-
-    const finalContent = [docBlocks, imageNames, text]
-      .filter(Boolean)
-      .join('\n\n')
-
-    onSendMessage(finalContent, currentAttachments)
+    onSendMessage(
+      promptText,
+      currentAttachments.length > 0 ? currentAttachments : undefined
+    )
     setInput('')
     setAttachments([])
     setAttachmentError(null)
@@ -316,8 +299,8 @@ export function ChatInput({
       <div className="mx-auto max-w-3xl">
         <div className="relative flex flex-col rounded-2xl border border-white/10 bg-[#2f2f2f] px-3 py-2.5 shadow-lg transition-colors focus-within:border-white/25 sm:rounded-3xl sm:px-4 sm:py-3">
           {/* Attached File Chips */}
-          {attachments.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-1.5 sm:gap-2">
+          {(attachments.length > 0 || isExtracting) && (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5 sm:gap-2">
               {attachments.map((att, idx) => (
                 <span
                   key={`${att.name}-${idx}`}
@@ -343,6 +326,13 @@ export function ChatInput({
                   </button>
                 </span>
               ))}
+
+              {isExtracting && (
+                <span className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/20 bg-sky-500/10 px-2.5 py-1 text-xs text-sky-300">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>Reading document...</span>
+                </span>
+              )}
             </div>
           )}
 
@@ -365,7 +355,7 @@ export function ChatInput({
             placeholder={
               isListening
                 ? 'Listening... speak your command or prompt...'
-                : `Message ${assistantName}...`
+                : `Message ${assistantName} or drop PDF / DOCX / code files...`
             }
             className="max-h-[160px] w-full resize-none bg-transparent text-base leading-relaxed text-neutral-100 placeholder-neutral-400 focus:outline-none sm:max-h-[180px] sm:text-[15px]"
           />
@@ -374,7 +364,7 @@ export function ChatInput({
             ref={fileInputRef}
             type="file"
             multiple
-            accept="image/*,.pdf,.txt,.md,.csv,.json,.py,.js,.jsx,.ts,.tsx,.html,.css,.sql,.xml,.yaml,.yml"
+            accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.py,.js,.jsx,.ts,.tsx,.html,.css,.sql,.xml,.yaml,.yml"
             className="hidden"
             onChange={(e) => {
               void processFiles(e.target.files)
@@ -388,7 +378,7 @@ export function ChatInput({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                title="Attach images, PDFs, or code/text files"
+                title="Attach PDF, DOCX, images, or code/text files"
                 className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-400 transition-colors hover:bg-white/10 hover:text-neutral-200 active:bg-white/15 sm:h-8 sm:w-8"
               >
                 <Paperclip className="h-4 w-4" />
@@ -479,7 +469,9 @@ export function ChatInput({
                 <button
                   type="button"
                   onClick={handleSubmit}
-                  disabled={!input.trim() && attachments.length === 0}
+                  disabled={
+                    (!input.trim() && attachments.length === 0) || isExtracting
+                  }
                   title="Send message"
                   className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-neutral-900 transition-all hover:bg-neutral-200 disabled:cursor-not-allowed disabled:bg-white/15 disabled:text-neutral-500 sm:h-8 sm:w-8"
                 >
@@ -491,7 +483,7 @@ export function ChatInput({
         </div>
 
         <p className="mt-2 hidden text-center text-[11px] text-neutral-500 sm:block">
-          {assistantName} Hybrid Workspace • Attach files, use voice commands, or press Enter to send
+          {assistantName} Hybrid Workspace • Attach PDF, DOCX, code, or images, or press Enter to send
         </p>
       </div>
     </div>

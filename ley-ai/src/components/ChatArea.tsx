@@ -4,6 +4,8 @@ import {
   Code2,
   Copy,
   Cpu,
+  FileText,
+  Image as ImageIcon,
   Lightbulb,
   Pencil,
   Send,
@@ -57,7 +59,6 @@ export function ChatArea({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
 
-  // Automatically scroll to the newest message or typing indicator
   useEffect(() => {
     if (!editingId) {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -92,7 +93,6 @@ export function ChatArea({
     onEditMessage(messageId, trimmed)
   }
 
-  // Empty-state welcome screen when starting a new thread
   if (messages.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 pb-8">
@@ -105,10 +105,9 @@ export function ChatArea({
             How can {assistantName} help today?
           </h1>
           <p className="mt-2 text-sm text-neutral-400">
-            Hybrid Cloud &amp; Local AI workspace with customizable memory and personality.
+            Hybrid Cloud &amp; Local AI workspace with document analysis, live web tools, and memory.
           </p>
 
-          {/* 2x2 Minimalist Starter Cards */}
           <div className="mt-8 grid grid-cols-1 gap-3 text-left sm:grid-cols-2">
             {STARTER_PROMPTS.map((item) => {
               const Icon = item.icon
@@ -135,7 +134,6 @@ export function ChatArea({
     )
   }
 
-  // Active conversation thread
   return (
     <div className="flex-1 overflow-y-auto px-4 py-6">
       <div className="mx-auto max-w-3xl space-y-6">
@@ -144,9 +142,29 @@ export function ChatArea({
 
           if (isUser) {
             const isEditing = editingId === message.id
+            const attachments = message.attachments ?? []
 
             return (
               <div key={message.id} className="group flex flex-col items-end">
+                {/* Attached Document / Image Pills */}
+                {attachments.length > 0 && (
+                  <div className="mb-1.5 flex max-w-[80%] flex-wrap justify-end gap-1.5">
+                    {attachments.map((att, idx) => (
+                      <span
+                        key={`${att.name}-${idx}`}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.06] px-2.5 py-1 text-xs text-neutral-200"
+                      >
+                        {att.mimeType.startsWith('image/') ? (
+                          <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
+                        ) : (
+                          <FileText className="h-3.5 w-3.5 text-emerald-400" />
+                        )}
+                        <span className="max-w-[180px] truncate">{att.name}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
                 {isEditing ? (
                   <div className="w-full max-w-[85%] rounded-2xl border border-white/15 bg-[#2a2a2a] p-3 shadow-lg">
                     <textarea
@@ -190,7 +208,6 @@ export function ChatArea({
                       {message.content}
                     </div>
 
-                    {/* User Message Action Row (Copy & Edit) */}
                     <div className="mt-1.5 flex items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
                       <button
                         type="button"
@@ -229,12 +246,10 @@ export function ChatArea({
 
           return (
             <div key={message.id} className="group flex items-start gap-4">
-              {/* Assistant Avatar */}
               <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#2f2f2f] text-emerald-400">
                 <Sparkles className="h-4 w-4" />
               </div>
 
-              {/* Assistant Message Body */}
               <div className="min-w-0 flex-1">
                 <div className="mb-1 flex items-center gap-2">
                   <span className="text-xs font-semibold text-neutral-200">
@@ -249,7 +264,6 @@ export function ChatArea({
 
                 <MarkdownRenderer content={message.content} />
 
-                {/* Action Row */}
                 <div className="mt-2 flex items-center gap-2 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
                   <button
                     type="button"
@@ -275,7 +289,6 @@ export function ChatArea({
           )
         })}
 
-        {/* Typing / Thinking Indicator */}
         {isGenerating && (
           <div className="flex items-start gap-4">
             <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#2f2f2f] text-emerald-400">

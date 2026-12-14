@@ -9,7 +9,7 @@ from google import genai
 from google.genai import types
 from openai import AsyncOpenAI
 
-from app.schemas import ChatRequest
+from app.schemas import ChatMessageSchema, ChatRequest
 from app.services.tools import execute_tool
 
 AGENT_SYSTEM_ADDON = (
@@ -149,8 +149,25 @@ def _is_tool_validation_error(exc: Exception) -> bool:
     return "tool call validation failed" in msg or "was not in request.tools" in msg
 
 
+def _format_message_with_documents(
+    msg: ChatMessageSchema, max_doc_chars: int = 24000
+) -> str:
+    """Combine extracted text from attached documents/code files with the user prompt."""
+    doc_sections: list[str] = []
+    for att in getattr(msg, "attachments", []) or []:
+        extracted = getattr(att, "extractedText", None)
+        if extracted:
+            trimmed_doc = extracted[:max_doc_chars]
+            doc_sections.append(
+                f"[Attached Document: {att.name}]\n```\n{trimmed_doc}\n```"
+            )
+    if not doc_sections:
+        return msg.content
+    return "\n\n".join(doc_sections + [msg.content]).strip()
+
+
 def _prepare_compact_messages(
-    messages: list[dict], max_history: int = 8, max_chars_per_msg: int = 3500
+    messages: list[dict], max_history: int = 8, max_chars_per_msg: int = 4500
 ) -> list[dict]:
     """Keep system message + recent messages trimmed to fit tight free-tier TPM limits."""
     if not messages:
@@ -162,7 +179,9 @@ def _prepare_compact_messages(
     for m in non_system:
         content = m.get("content")
         if isinstance(content, str) and len(content) > max_chars_per_msg:
-            trimmed.append({**m, "content": content[:max_chars_per_msg] + "\n...[truncated]"})
+            trimmed.append(
+                {**m, "content": content[:max_chars_per_msg] + "\n...[truncated]"}
+            )
         else:
             trimmed.append(m)
     return trimmed
@@ -203,8 +222,9 @@ def _build_gemini_contents(request: ChatRequest) -> list[types.Content]:
     for msg in request.messages:
         if msg.role not in ("user", "assistant"):
             continue
-        parts = [types.Part.from_text(text=msg.content)]
-        for att in getattr(msg, "attachments", []):
+        combined_text = _format_message_with_documents(msg, max_doc_chars=28000)
+        parts = [types.Part.from_text(text=combined_text)]
+        for att in getattr(msg, "attachments", []) or []:
             if att.mimeType.startswith("image/") and att.dataBase64:
                 parts.append(
                     types.Part.from_bytes(
@@ -402,14 +422,13 @@ async def _run_openai_compatible_agent(
             if _is_payload_too_large_error(exc) and active_model == "openai/gpt-oss-120b":
                 active_model = "openai/gpt-oss-20b"
                 working_messages = _prepare_compact_messages(
-                    working_messages, max_history=4, max_chars_per_msg=2000
+                    working_messages, max_history=4, max_chars_per_msg=2500
                 )
                 yield {"status": "Context too large for 120B — switching to GPT-OSS 20B..."}
                 kwargs["model"] = active_model
                 kwargs["messages"] = working_messages
                 completion = await client.chat.completions.create(**kwargs)
             elif _is_tool_validation_error(exc):
-                # Model emitted a hallucinated tool name rejected by Groq; synthesize answer without tools
                 break
             else:
                 raise
@@ -466,7 +485,7 @@ async def _run_openai_compatible_agent(
 
     yield {"status": "Synthesizing final answer..."}
     working_messages = _prepare_compact_messages(
-        working_messages, max_history=6, max_chars_per_msg=2500
+        working_messages, max_history=6, max_chars_per_msg=3000
     )
     working_messages.append(
         {
@@ -488,6 +507,19 @@ async def _run_openai_compatible_agent(
         yield {"token": final_text[i : i + chunk_size]}
 
 
+def _build_chat_messages(request: ChatRequest, system_instruction: str) -> list[dict]:
+    msgs = [{"role": "system", "content": system_instruction}]
+    for msg in request.messages:
+        if msg.role in ("user", "assistant"):
+            msgs.append(
+                {
+                    "role": msg.role,
+                    "content": _format_message_with_documents(msg, max_doc_chars=8000),
+                }
+            )
+    return msgs
+
+
 async def call_groq(request: ChatRequest, system_instruction: str) -> str:
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
@@ -500,11 +532,7 @@ async def call_groq(request: ChatRequest, system_instruction: str) -> str:
         api_key=api_key,
         base_url="https://api.groq.com/openai/v1",
     )
-    groq_messages = [{"role": "system", "content": system_instruction}]
-    for msg in request.messages:
-        if msg.role in ("user", "assistant"):
-            groq_messages.append({"role": msg.role, "content": msg.content})
-
+    groq_messages = _build_chat_messages(request, system_instruction)
     max_tokens = 1200 if request.model == "qwen/qwen3.8-27b" else 2048
 
     try:
@@ -536,11 +564,7 @@ async def stream_groq_events(
         api_key=api_key,
         base_url="https://api.groq.com/openai/v1",
     )
-    groq_messages = [{"role": "system", "content": system_instruction}]
-    for msg in request.messages:
-        if msg.role in ("user", "assistant"):
-            groq_messages.append({"role": msg.role, "content": msg.content})
-
+    groq_messages = _build_chat_messages(request, system_instruction)
     max_tokens = 1200 if request.model == "qwen/qwen3.8-27b" else 2048
 
     async for event in _run_openai_compatible_agent(
@@ -562,10 +586,7 @@ async def call_openai(request: ChatRequest, system_instruction: str) -> str:
         )
 
     client = AsyncOpenAI(api_key=api_key)
-    openai_messages = [{"role": "system", "content": system_instruction}]
-    for msg in request.messages:
-        if msg.role in ("user", "assistant"):
-            openai_messages.append({"role": msg.role, "content": msg.content})
+    openai_messages = _build_chat_messages(request, system_instruction)
 
     try:
         chunks: list[str] = []
@@ -592,10 +613,7 @@ async def stream_openai_events(
         )
 
     client = AsyncOpenAI(api_key=api_key)
-    openai_messages = [{"role": "system", "content": system_instruction}]
-    for msg in request.messages:
-        if msg.role in ("user", "assistant"):
-            openai_messages.append({"role": msg.role, "content": msg.content})
+    openai_messages = _build_chat_messages(request, system_instruction)
 
     async for event in _run_openai_compatible_agent(
         client=client,
@@ -609,11 +627,7 @@ async def stream_openai_events(
 async def call_ollama(request: ChatRequest, system_instruction: str) -> str:
     base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
     ollama_model = request.model.removeprefix("ollama-")
-
-    ollama_messages = [{"role": "system", "content": system_instruction}]
-    for msg in request.messages:
-        if msg.role in ("user", "assistant"):
-            ollama_messages.append({"role": msg.role, "content": msg.content})
+    ollama_messages = _build_chat_messages(request, system_instruction)
 
     payload = {
         "model": ollama_model,
@@ -649,11 +663,7 @@ async def stream_ollama_events(
 ) -> AsyncGenerator[dict, None]:
     base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
     ollama_model = request.model.removeprefix("ollama-")
-
-    ollama_messages = [{"role": "system", "content": system_instruction}]
-    for msg in request.messages:
-        if msg.role in ("user", "assistant"):
-            ollama_messages.append({"role": msg.role, "content": msg.content})
+    ollama_messages = _build_chat_messages(request, system_instruction)
 
     payload = {
         "model": ollama_model,
