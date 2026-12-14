@@ -13,15 +13,15 @@ from app.schemas import ChatRequest
 from app.services.tools import execute_tool
 
 AGENT_SYSTEM_ADDON = (
-    "You are an autonomous multi-step AI agent equipped with live tools:\n"
-    "- `web_search(query)`: Search the live web for current events, facts, documentation, or comparisons.\n"
-    "- `read_webpage(url)`: Fetch and read the full text of a specific webpage URL.\n"
-    "- `calculate_expression(expression)`: Safely evaluate exact arithmetic or scientific math.\n\n"
-    "Execution rules:\n"
-    "1. Be efficient: aim to gather what you need in 1 to 3 tool calls, then synthesize a clear final response.\n"
-    "2. Never repeat the exact same search query or URL twice.\n"
-    "3. If a webpage blocks scraping or returns an error, do not retry it—use the search summaries or try one alternative query, then answer.\n"
-    "4. Cite source URLs clearly when presenting web research."
+    "You are an autonomous multi-step AI agent with ONLY these three exact function names:\n"
+    "1. `web_search(query)` — Search the live web for current events, rankings, facts, or documentation.\n"
+    "2. `read_webpage(url)` — Fetch and read text from a specific HTTP/HTTPS URL.\n"
+    "3. `calculate_expression(expression)` — Safely evaluate exact arithmetic or scientific math.\n\n"
+    "Strict tool rules:\n"
+    "- ONLY call `web_search`, `read_webpage`, or `calculate_expression`. NEVER call `web_read_page`, `open_url`, or any other tool name.\n"
+    "- In most cases, 1 or 2 `web_search` calls provide complete snippets and source URLs—answer directly from those results without extra page reads.\n"
+    "- Never repeat the exact same search query or URL twice.\n"
+    "- Cite source URLs clearly when presenting web research."
 )
 
 GEMINI_TOOLS = [
@@ -29,7 +29,7 @@ GEMINI_TOOLS = [
         function_declarations=[
             types.FunctionDeclaration(
                 name="web_search",
-                description="Search the live internet for up-to-date facts, news, documentation, or comparisons.",
+                description="Search the live internet for up-to-date facts, news, rankings, documentation, or comparisons.",
                 parameters={
                     "type": "OBJECT",
                     "properties": {
@@ -78,7 +78,7 @@ OPENAI_STYLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "Search the live internet for up-to-date facts, news, documentation, or comparisons.",
+            "description": "Search the live internet for up-to-date facts, news, rankings, documentation, or comparisons.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -144,6 +144,11 @@ def _is_payload_too_large_error(exc: Exception) -> bool:
     return "413" in msg or "request too large" in msg or "tokens per minute" in msg
 
 
+def _is_tool_validation_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "tool call validation failed" in msg or "was not in request.tools" in msg
+
+
 def _prepare_compact_messages(
     messages: list[dict], max_history: int = 8, max_chars_per_msg: int = 3500
 ) -> list[dict]:
@@ -173,7 +178,8 @@ def build_system_instruction(request: ChatRequest) -> str:
         f"Current Date: {today_str} (Year: {current_year}).\n"
         f"- For any 'current', 'latest', 'today', or time-sensitive query, ALWAYS include '{current_year}' in your `web_search` query and prioritize {current_year} results over older years.\n"
         f"- Never present 2023 or 2024 news as 'current' when today is {today_str}.\n"
-        "- Markdown Formatting Rule: Whenever you output a Markdown table, ALWAYS place a blank line before the header row and put every row on its own separate line starting and ending with `|`."
+        "- Markdown Formatting Rule: Whenever you output a Markdown table, ALWAYS place a blank line before the header row and put every row on its own separate line starting and ending with `|`.\n"
+        "- Never use HTML tags like `<br>` inside Markdown tables; separate multiple points in a table cell using `•` or `;` on a single line."
     )
 
     parts = [
@@ -402,6 +408,9 @@ async def _run_openai_compatible_agent(
                 kwargs["model"] = active_model
                 kwargs["messages"] = working_messages
                 completion = await client.chat.completions.create(**kwargs)
+            elif _is_tool_validation_error(exc):
+                # Model emitted a hallucinated tool name rejected by Groq; synthesize answer without tools
+                break
             else:
                 raise
 
